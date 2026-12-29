@@ -1,6 +1,16 @@
+# Build output
 /target
+/dist
 **/gen
 **/node_modules
+
+# Local / unrelated working files
+/mods
+/.unlazy
+/.unlazy-hook-state.json
+/GATES.md
+
+# OS / editor noise
 *.pdb
 *.log
 .DS_Store
