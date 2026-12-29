@@ -10,6 +10,16 @@
 /.unlazy-hook-state.json
 /GATES.md
 
+# Local secrets and saves (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+*.sav
+*.rpack
+
 # OS / editor noise
 *.pdb
 *.log
