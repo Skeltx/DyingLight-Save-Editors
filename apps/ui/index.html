@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru" data-game="dl1">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Save Editor</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="bg-cover" aria-hidden="true"></div>
+    <div id="bg-shade" aria-hidden="true"></div>
+
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <img id="brand-icon" alt="" class="brand-icon" />
+          <div class="brand-text">
+            <div class="brand-title" id="brand-title">Загрузка…</div>
+            <div class="brand-sub" id="brand-sub">Редактор сохранений и Item List</div>
+          </div>
+        </div>
+
+        <div class="versions" id="versions">
+          <div class="ver-box">
+            <span class="ver-label">Поддерживаемая версия</span>
+            <span class="ver-value" id="ver-supported">—</span>
+          </div>
+          <div class="ver-box">
+            <span class="ver-label">Ваша версия</span>
+            <span class="ver-value" id="ver-installed">—</span>
+          </div>
+          <span class="chip" id="ver-status">…</span>
+        </div>
+
+        <div class="top-actions">
+          <button class="btn primary" id="btn-open">Открыть сейв</button>
+          <button class="btn" id="btn-save" disabled title="Перезаписать открытый сейв (с автобэкапом)">Сохранить</button>
+          <button class="btn" id="btn-save-as" disabled title="Сохранить в другой файл">Сохранить как…</button>
+        </div>
+      </header>
+
+      <div class="layout">
+        <nav class="sidebar" id="sidebar"></nav>
+        <main class="main" id="main"></main>
+      </div>
+
+      <footer class="statusbar">
+        <span class="status-file" id="status-file">Сейв не открыт</span>
+        <span class="status-note" id="status-note"></span>
+        <span class="status-right" id="status-right"></span>
+      </footer>
+    </div>
+
+    <div id="toast-root"></div>
+    <div id="modal-root"></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

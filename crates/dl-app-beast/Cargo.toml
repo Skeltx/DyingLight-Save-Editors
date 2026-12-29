@@ -1,0 +1,16 @@
+[package]
+name = "dl-app-beast"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "DyingLightBeastSaveEditor"
+path = "src/main.rs"
+
+[dependencies]
+dl-core = { path = "../dl-core" }
+dl-app-core = { path = "../dl-app-core" }
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }

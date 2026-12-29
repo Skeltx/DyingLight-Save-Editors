@@ -1,0 +1,2090 @@
+/* DL Family Save Editors — frontend (vanilla JS, shared by the three apps) */
+(function () {
+  "use strict";
+
+  const { invoke } = window.__TAURI__.core;
+
+  // ---------------------------------------------------------------------
+  // State
+  // ---------------------------------------------------------------------
+
+  const LIST_FIELDS = ["name", "type", "rarity", "damage", "durability", "armor", "quantity", "level", "repairs", "sockets", "seed", "id"];
+  const FIELD_LABELS = {
+    name: ["Название", "Name"],
+    type: ["Тип", "Type"],
+    rarity: ["Редкость", "Rarity"],
+    damage: ["Урон", "Damage"],
+    durability: ["Прочность", "Durability"],
+    armor: ["Броня", "Armor"],
+    quantity: ["Количество", "Quantity"],
+    level: ["Уровень", "Level"],
+    repairs: ["Ремонты", "Repairs"],
+    sockets: ["Сокеты", "Sockets"],
+    seed: ["Сид", "Seed"],
+    id: ["ID", "ID"],
+  };
+  const GLYPH = { weapon: "⚔", armor: "⛨", consumable: "✚", ammo: "•", craft: "⚒", other: "◆" };
+
+  const S = {
+    boot: null,
+    game: "dl1",
+    view: null,
+    tab: "overview",
+    settings: null,
+    slots: null,
+    slotsLoading: false,
+    backups: [],
+    presets: [],
+    catalog: null,
+    catalogPromise: null,
+    inv: { q: "", group: "all", cat: "all" },
+    il: { selected: new Set(), fields: new Set(), language: "ru", format: "lines", q: "", cat: "all" },
+    ilConfigured: false,
+    ilTok: 0,
+    previewText: "",
+    previewInfo: "",
+    modal: null,
+    confirmResolve: null,
+    coverCandidates: [],
+    busy: false,
+  };
+
+  // ---------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------
+
+  const $ = (sel, root) => (root || document).querySelector(sel);
+  const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function fmtSize(n) {
+    if (n == null) return "—";
+    if (n < 1024) return `${n} Б`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
+    return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleString("ru-RU", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  }
+
+  function toast(msg, kind = "info", ms = 4200) {
+    const root = $("#toast-root");
+    const icons = { ok: "✔", err: "✖", warn: "▲", info: "●" };
+    const el = document.createElement("div");
+    el.className = `toast ${kind}`;
+    el.innerHTML = `<span class="t-ico">${icons[kind] || icons.info}</span><span>${esc(msg)}</span>`;
+    root.appendChild(el);
+    while (root.children.length > 5) root.removeChild(root.firstChild);
+    setTimeout(() => {
+      el.classList.add("out");
+      setTimeout(() => el.remove(), 220);
+    }, ms);
+  }
+
+  function handleError(e) {
+    const msg = typeof e === "string" ? e : e && e.message ? e.message : String(e);
+    toast(msg, "err", 6500);
+  }
+
+  const profile = () => (S.boot ? S.boot.info.profile : {});
+  const gameTitle = () => (S.boot ? S.boot.info.profile.short_title : "");
+  const saveOpen = () => !!S.view;
+  const readOnly = () => !!(S.view && S.view.read_only);
+
+  function gameKey() {
+    return S.game;
+  }
+
+  // ---------------------------------------------------------------------
+  // Boot
+  // ---------------------------------------------------------------------
+
+  async function boot() {
+    try {
+      const b = await invoke("bootstrap");
+      S.boot = b;
+      S.game = b.game;
+      S.settings = b.info.settings;
+      S.il.language = S.settings.export_language || "ru";
+      S.il.format = S.settings.export_format || "lines";
+    } catch (e) {
+      document.body.innerHTML = `<pre style="padding:30px;color:#fca5a5">Ошибка запуска: ${esc(String(e))}</pre>`;
+      return;
+    }
+    document.documentElement.dataset.game = S.game;
+    document.title = profile().title;
+    const brandIcon = $("#brand-icon");
+    brandIcon.src = `icons/${S.game}.png`;
+    brandIcon.onload = () => brandIcon.classList.add("loaded");
+    brandIcon.onerror = () => brandIcon.classList.remove("loaded");
+    $("#brand-title").textContent = profile().title;
+    $("#brand-sub").innerHTML = `${esc(profile().short_title)} <b>·</b> редактор сохранений и Item List`;
+    renderHeader();
+    await loadCover();
+    render();
+    ensureSlots();
+    loadBackups();
+    loadPresets();
+  }
+
+  async function reloadBoot() {
+    try {
+      S.boot = await invoke("bootstrap");
+      S.settings = S.boot.info.settings;
+      renderHeader();
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  async function loadCover() {
+    const el = $("#bg-cover");
+    let url = null;
+    try {
+      url = await invoke("get_cover");
+    } catch (_) {
+      url = null;
+    }
+    if (url) {
+      el.style.backgroundImage = `url("${url}")`;
+      el.classList.add("loaded");
+      document.documentElement.classList.remove("no-cover");
+    } else {
+      el.classList.remove("loaded");
+      el.style.backgroundImage = "";
+      document.documentElement.classList.add("no-cover");
+    }
+  }
+
+  function installedMatchesSupported() {
+    const inst = S.boot && S.boot.installed_display;
+    if (!inst || inst === "не определена") return null;
+    const sup = S.boot.supported_display;
+    const exe = inst.split(" · ")[0];
+    if (!sup.startsWith(exe)) return false;
+    const m = inst.match(/Steam build (\d+)/);
+    if (m && !sup.includes(m[1])) return false;
+    return true;
+  }
+
+  function renderHeader() {
+    if (!S.boot) return;
+    $("#ver-supported").textContent = S.boot.supported_display;
+    $("#ver-installed").textContent = S.boot.installed_display;
+    $("#ver-supported").title = S.boot.supported_display;
+    $("#ver-installed").title = S.boot.installed_display;
+    const chip = $("#ver-status");
+    const v = S.view;
+    if (v) {
+      if (v.version_status === "supported") {
+        chip.className = "chip ok";
+        chip.textContent = "Сейв поддерживается";
+      } else if (v.read_only) {
+        chip.className = "chip err";
+        chip.textContent = "Только чтение";
+      } else {
+        chip.className = "chip warn";
+        chip.textContent = "Версия не определена";
+      }
+    } else {
+      const m = installedMatchesSupported();
+      if (m === true) {
+        chip.className = "chip ok";
+        chip.textContent = "Игра поддерживается";
+      } else if (m === false) {
+        chip.className = "chip warn";
+        chip.textContent = "Версия игры отличается";
+      } else {
+        chip.className = "chip warn";
+        chip.textContent = "Игра не найдена";
+      }
+    }
+    const controls = !v || readOnly() || S.busy;
+    $("#btn-save").disabled = controls;
+    $("#btn-save-as").disabled = controls;
+    $("#status-file").textContent = v ? `${v.file_name} — ${v.path}` : "Сейв не открыт";
+    $("#status-file").title = v ? v.path : "";
+    $("#status-note").textContent = v ? v.status_note || "" : "Откройте сохранение, чтобы начать";
+    $("#status-right").textContent = S.boot.game_dir ? `Игра: ${S.boot.game_dir}` : "Игра не найдена — доступны заглушки";
+  }
+
+  // ---------------------------------------------------------------------
+  // Sidebar & navigation
+  // ---------------------------------------------------------------------
+
+  function tabs() {
+    const counts = {
+      items: S.view ? S.view.items.length : null,
+      backups: S.backups.length || null,
+      presets: S.presets.length || null,
+    };
+    return [
+      { id: "overview", icon: "◈", label: "Обзор" },
+      { id: "items", icon: "▤", label: "Инвентарь и хранилище", count: counts.items, needsSave: true },
+      { id: "skills", icon: "✦", label: "Навыки", needsSave: true, hide: S.game === "dl1" ? false : !S.view || (S.view.skills || []).length === 0 },
+      { id: "presets", icon: "❖", label: "Пресеты", count: counts.presets },
+      { id: "itemlist", icon: "≡", label: "Item List", needsSave: true },
+      { id: "backups", icon: "⟲", label: "Бэкапы", count: counts.backups },
+      { id: "settings", icon: "⚙", label: "Настройки" },
+    ];
+  }
+
+  function renderSidebar() {
+    const nav = $("#sidebar");
+    const items = tabs().filter((t) => !t.hide);
+    if (!items.some((t) => t.id === S.tab)) S.tab = "overview";
+    let html = `<div class="nav-title">Редактор · ${esc(gameTitle())}</div>`;
+    for (const t of items) {
+      html += `<button class="nav-item ${S.tab === t.id ? "active" : ""}" data-action="nav" data-tab="${t.id}">
+        <span class="ico">${t.icon}</span><span>${esc(t.label)}</span>${t.count != null ? `<span class="count">${t.count}</span>` : ""}
+      </button>`;
+    }
+    html += `<div class="nav-sep"></div>`;
+    html += `<div class="sidebar-foot">
+      <b>${esc(profile().title)}</b><br/>
+      v0.1.0 · отдельное приложение<br/>
+      <span title="${esc(S.boot ? S.boot.info.data_dir : "")}">Данные: ${esc(shortPath(S.boot ? S.boot.info.data_dir : ""))}</span>
+    </div>`;
+    nav.innerHTML = html;
+  }
+
+  function shortPath(p) {
+    if (!p) return "";
+    const parts = p.split(/[\\/]/);
+    return parts.length > 3 ? "…\\" + parts.slice(-2).join("\\") : p;
+  }
+
+  function switchTab(tab) {
+    S.tab = tab;
+    closeModal();
+    render();
+    $("#main").scrollTop = 0;
+  }
+
+  // ---------------------------------------------------------------------
+  // Save opening / closing
+  // ---------------------------------------------------------------------
+
+  function resetItemList() {
+    const view = S.view;
+    S.il.selected = new Set(view ? view.items.map((i) => i.uid) : []);
+    S.il.fields = new Set();
+    if (view) {
+      for (const f of LIST_FIELDS) {
+        if (view.items.some((i) => i.list_fields_ru[f] || i.list_fields_en[f])) S.il.fields.add(f);
+      }
+    }
+    S.il.q = "";
+    S.il.cat = "all";
+    S.ilConfigured = !!view;
+    S.previewText = "";
+    S.previewInfo = "";
+  }
+
+  function applyView(view, opts = {}) {
+    const prevPath = S.view ? S.view.path : null;
+    S.view = view || null;
+    if (!view) {
+      resetItemList();
+    } else if (opts.newFile || view.path !== prevPath || !S.ilConfigured) {
+      resetItemList();
+    } else {
+      // keep selection, drop vanished items
+      const alive = new Set(view.items.map((i) => i.uid));
+      for (const u of Array.from(S.il.selected)) if (!alive.has(u)) S.il.selected.delete(u);
+      if (opts.selectAll) view.items.forEach((i) => S.il.selected.add(i.uid));
+      if (opts.keepFields !== true && S.il.fields.size === 0) {
+        for (const f of LIST_FIELDS) {
+          if (view.items.some((i) => i.list_fields_ru[f] || i.list_fields_en[f])) S.il.fields.add(f);
+        }
+      }
+    }
+    renderHeader();
+  }
+
+  async function openSavePath(path) {
+    if (!path) return;
+    setBusy(true);
+    try {
+      const view = await invoke("open_save", { path });
+      applyView(view, { newFile: true });
+      S.tab = "overview";
+      toast(`Сейв открыт: ${view.file_name}`, "ok");
+      render();
+      $("#main").scrollTop = 0;
+      if (S.tab === "itemlist") updatePreview();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openSaveDialog() {
+    try {
+      const path = await invoke("pick_file", { kind: "save" });
+      if (path) await openSavePath(path);
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  function setBusy(b) {
+    S.busy = b;
+    renderHeader();
+  }
+
+  async function ensureSlots(force) {
+    if (S.slots !== null && !force) return;
+    if (S.slotsLoading) return;
+    S.slotsLoading = true;
+    try {
+      S.slots = await invoke("list_slots");
+    } catch (e) {
+      S.slots = [];
+    }
+    S.slotsLoading = false;
+    const root = $("#slots-root");
+    if (root) root.innerHTML = slotsHtml();
+    const root2 = $("#install-root");
+    if (root2) root2.innerHTML = installHtml();
+    renderSidebar();
+  }
+
+  async function loadBackups() {
+    try {
+      S.backups = await invoke("list_backups");
+    } catch (e) {
+      S.backups = [];
+    }
+    const root = $("#backups-root");
+    if (root) root.innerHTML = backupsHtml();
+    renderSidebar();
+    if (S.tab === "overview" && saveOpen()) {
+      const el = $("#ov-backups-count");
+      if (el) el.textContent = S.backups.length;
+    }
+  }
+
+  async function loadPresets() {
+    try {
+      S.presets = await invoke("list_presets");
+    } catch (e) {
+      S.presets = [];
+    }
+    const root = $("#presets-root");
+    if (root) root.innerHTML = presetsHtml();
+    renderSidebar();
+  }
+
+  async function ensureCatalog() {
+    if (S.catalog) return S.catalog;
+    if (S.catalogPromise) return S.catalogPromise;
+    S.catalogPromise = invoke("item_catalog")
+      .then((c) => {
+        S.catalog = c || [];
+        return S.catalog;
+      })
+      .catch(() => {
+        S.catalog = [];
+        return S.catalog;
+      });
+    return S.catalogPromise;
+  }
+
+  // ---------------------------------------------------------------------
+  // Rendering: dispatcher
+  // ---------------------------------------------------------------------
+
+  const PAGES = {
+    overview: pageOverview,
+    items: pageItems,
+    skills: pageSkills,
+    presets: pagePresets,
+    itemlist: pageItemList,
+    backups: pageBackups,
+    settings: pageSettings,
+  };
+
+  function render() {
+    renderSidebar();
+    renderHeader();
+    const main = $("#main");
+    const fn = PAGES[S.tab] || pageOverview;
+    main.innerHTML = fn();
+    if (S.tab === "itemlist" && saveOpen()) {
+      const list = $("#il-items");
+      if (list) list.innerHTML = ilItemsHtml();
+      updatePreview();
+    }
+    if (S.tab === "presets") {
+      const root = $("#presets-root");
+      if (root) root.innerHTML = presetsHtml();
+    }
+    if (S.tab === "backups") {
+      const root = $("#backups-root");
+      if (root) root.innerHTML = backupsHtml();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Overview / welcome
+  // ---------------------------------------------------------------------
+
+  function pageOverview() {
+    if (!saveOpen()) return welcomeHtml();
+    const v = S.view;
+    const it = v.items.length;
+    const editableItems = v.items.filter((i) => i.editable && i.editable.length).length;
+    const statusChip =
+      v.version_status === "supported"
+        ? `<span class="chip ok">Поддерживается</span>`
+        : v.read_only
+          ? `<span class="chip err">Только чтение</span>`
+          : `<span class="chip warn">Версия не определена</span>`;
+    let html = `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Обзор сейва</h1>
+          <div class="page-sub">${esc(v.file_name)} · ${esc(v.path)}</div>
+        </div>
+        <div class="page-actions">
+          <button class="btn" data-action="create-backup-quick" ${readOnly() ? "disabled" : ""}>Создать бэкап</button>
+          <button class="btn" data-action="goto" data-tab="items" ${it === 0 ? "disabled" : ""}>Инвентарь</button>
+          <button class="btn" data-action="goto" data-tab="itemlist">Item List</button>
+        </div>
+      </div>
+      <div class="grid cols-4" style="margin-bottom:16px">
+        <div class="stat">
+          <div class="stat-label">Версия сейва</div>
+          <div class="stat-value accent">${esc(v.game_version)}</div>
+          <div class="stat-note">${statusChip}</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Поддерживаемая версия</div>
+          <div class="stat-value">${esc(v.supported_version)}</div>
+          <div class="stat-note">проверено на этой сборке</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Предметы</div>
+          <div class="stat-value">${it}</div>
+          <div class="stat-note">${editableItems} с редактируемыми полями</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Навыки · Бэкапы</div>
+          <div class="stat-value">${(v.skills || []).length} · <span id="ov-backups-count">${S.backups.length}</span></div>
+          <div class="stat-note">${v.can_add_item ? "можно добавлять предметы" : "фиксированные слоты"}</div>
+        </div>
+      </div>`;
+    if (v.read_only) {
+      html += `<div class="note err"><b>Только чтение.</b> ${esc(v.status_note)} Редактирование и запись заблокированы; Item List, просмотр и экспорт пресетов доступны.</div>`;
+    } else if (v.status_note) {
+      html += `<div class="note info">${esc(v.status_note)}</div>`;
+    }
+    if (v.warnings && v.warnings.length) {
+      html += `<div class="card tight"><div class="card-title"><span class="dot"></span>Важно знать</div><div style="margin-top:10px">` +
+        v.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join("") +
+        `</div></div>`;
+    }
+    html += `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Сохранить изменения</h3>
+            <p class="card-desc">«Сохранить» перезапишет открытый файл, предварительно сделав бэкап (если автобэкапы включены). «Сохранить как…» создаст копию и продолжит работу с ней.</p>
+          </div>
+        </div>
+        <div class="flex">
+          <button class="btn primary" data-action="save" ${readOnly() ? "disabled" : ""}>Сохранить</button>
+          <button class="btn" data-action="save-as" ${readOnly() ? "disabled" : ""}>Сохранить как…</button>
+          <button class="btn" data-action="create-backup-quick">Создать бэкап</button>
+          <button class="btn ghost" data-action="close-save">Закрыть сейв</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Установить в слот</h3>
+            <p class="card-desc">Записать текущие изменения в другой слот сохранения. Существующий файл слота сначала попадёт в бэкап.</p>
+          </div>
+          <button class="btn small ghost" data-action="refresh-slots">Обновить список</button>
+        </div>
+        <div id="install-root">${installHtml()}</div>
+      </div>`;
+    return html;
+  }
+
+  function welcomeHtml() {
+    const b = S.boot;
+    const steps = `<div class="steps">
+        <div class="step"><div class="step-num">1</div><div class="step-text"><b>Бэкап</b>Перед первой правкой сохраните оригинал — редактор делает автобэкапы, но лишняя копия не помешает.</div></div>
+        <div class="step"><div class="step-num">2</div><div class="step-text"><b>Откройте сейв</b>Выберите слот из найденных или укажите файл вручную. Игра при этом должна быть закрыта.</div></div>
+        <div class="step"><div class="step-num">3</div><div class="step-text"><b>Проверьте в игре</b>После записи загрузите копию в игре. Steam Cloud может перезаписать файл — играйте офлайн или отключите синхронизацию.</div></div>
+      </div>`;
+    return `
+      <div class="welcome">
+        <div class="welcome-hero">
+          <div class="welcome-kicker">${esc(profile().short_title)} · Save Editor</div>
+          <h1 class="welcome-title">${esc(profile().title)}</h1>
+          <p class="welcome-text">Самостоятельный редактор сохранений и встроенный экспорт Item List. Обложка и версия игры берутся из вашей локальной установки, справочник ID — из проверенных таблиц редактора. Иконки предметов — тематические заглушки: ресурсы Techland в программу не вшиваются.</p>
+          <div class="welcome-actions">
+            <button class="btn primary" data-action="open-file">Открыть сейв…</button>
+            <button class="btn" data-action="refresh-slots">Найти сохранения ещё раз</button>
+            <button class="btn ghost" data-action="goto" data-tab="settings">Настройки</button>
+          </div>
+          <div class="flex" style="justify-content:center;margin-top:14px">
+            <span class="chip ${b && b.info.covers_available ? "ok" : "warn"} no-dot">Фон: ${b && b.info.covers_available ? "обложка игры найдена" : "тематический фон (обложка не найдена)"}</span>
+            <span class="chip ${b && b.game_dir ? "ok" : "warn"} no-dot">Игра: ${b && b.game_dir ? "найдена" : "не найдена"}</span>
+            ${S.game === "dl1" ? `<span class="chip ${b && b.helper_available ? "ok" : "err"} no-dot">DL1-конвертер: ${b && b.helper_available ? "на месте" : "не найден"}</span>` : ""}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3 class="card-title"><span class="dot"></span>Найденные сохранения</h3>
+              <p class="card-desc">Слоты из Steam, «Документов» и вашей папки. Файлы проверяются на формат ${esc(gameTitle())}.</p>
+            </div>
+            <div class="flex">
+              <span class="chip accent no-dot">${esc(profile().supported_version)}</span>
+            </div>
+          </div>
+          <div id="slots-root">${slotsHtml()}</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title"><span class="dot"></span>С чего начать</h3>
+          </div>
+          ${steps}
+        </div>
+      </div>`;
+  }
+
+  function slotsHtml() {
+    if (S.slots === null) return `<div class="empty"><div class="big">⌛</div>Ищу сохранения…</div>`;
+    if (!S.slots.length) {
+      return `<div class="empty"><div class="big">📂</div><b>Сохранения не найдены автоматически.</b><br/>Нажмите «Открыть сейв…» и укажите файл вручную — например, из папки <span class="mono">Steam\\userdata\\&lt;id&gt;\\${esc(String(profile().steam_app_id || ""))}\\remote\\out\\save</span>.</div>`;
+    }
+    return (
+      `<div class="slot-list">` +
+      S.slots
+        .map(
+          (s) => `<div class="slot">
+        <div class="slot-ico">${s.file_name.includes("save_coop_1") || s.file_name.includes("_1.") ? "①" : "▤"}</div>
+        <div class="slot-main">
+          <div class="slot-name">${esc(s.file_name)}</div>
+          <div class="slot-meta" title="${esc(s.path)}">${esc(s.source)} · ${fmtSize(s.size)} · изменён ${esc(s.modified)} · ${esc(s.path)}</div>
+        </div>
+        <div class="slot-actions">
+          <button class="btn primary small" data-action="open-slot" data-path="${esc(s.path)}">Открыть</button>
+        </div>
+      </div>`
+        )
+        .join("") +
+      `</div>`
+    );
+  }
+
+  function installHtml() {
+    if (!saveOpen()) return `<div class="empty">Сначала откройте сейв.</div>`;
+    if (S.slots === null) return `<div class="empty">Ищу слоты…</div>`;
+    const v = S.view;
+    const norm = (p) => (p || "").toLowerCase().replace(/\//g, "\\");
+    const others = (S.slots || []).filter((s) => norm(s.path) !== norm(v.path));
+    if (!others.length) return `<div class="empty">Других слотов не найдено — можно воспользоваться «Сохранить как…».</div>`;
+    return (
+      `<div class="flex" style="margin-bottom:10px">
+        <span class="muted" style="font-size:12.5px">Слот назначения:</span>
+        <select class="input" id="install-select" style="max-width:520px;flex:1 1 320px">
+          ${others.map((s) => `<option value="${esc(s.path)}">${esc(s.file_name)} — ${esc(s.source)} · ${esc(s.modified)} · ${fmtSize(s.size)}</option>`).join("")}
+        </select>
+        <button class="btn" data-action="install-slot" ${readOnly() ? "disabled" : ""}>Установить в слот</button>
+      </div>
+      <div class="note">Исходный слот назначения будет сохранён в бэкап. После установки закройте игру, если она была запущена, и запустите её заново.</div>`
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Inventory
+  // ---------------------------------------------------------------------
+
+  function glyphFor(item) {
+    return GLYPH[item.category] || "◆";
+  }
+
+  function itemCategories(view) {
+    const map = new Map();
+    for (const it of view.items) {
+      if (!map.has(it.category)) map.set(it.category, it.category_ru || it.category);
+    }
+    return Array.from(map.entries());
+  }
+
+  function itemGroups(view) {
+    const map = new Map();
+    for (const it of view.items) {
+      if (!map.has(it.group)) map.set(it.group, { key: it.group, label: it.group_label, items: [] });
+      map.get(it.group).items.push(it);
+    }
+    return Array.from(map.values());
+  }
+
+  function pageItems() {
+    if (!saveOpen()) {
+      return `<div class="page-head"><div><h1 class="page-title">Инвентарь и хранилище</h1></div></div>
+        <div class="empty"><div class="big">▤</div><b>Сейв не открыт.</b><br/>Откройте сохранение, чтобы увидеть предметы.</div>`;
+    }
+    const v = S.view;
+    const cats = itemCategories(v);
+    const groups = itemGroups(v);
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Инвентарь и хранилище</h1>
+          <div class="page-sub">${v.items.length} предмет(ов). «Изменить» открывает карточку с полями предмета. ${v.can_add_item ? "Доступны изменение, дублирование и удаление." : "Доступны изменение статов/ID (в пределах длины слота) и удаление; новые предметы не добавляются — слоты фиксированные."}</div>
+        </div>
+        <div class="page-actions">
+          ${v.read_only ? `<span class="chip err">Только чтение</span>` : ""}
+        </div>
+      </div>
+      <div class="card tight">
+        <div class="toolbar" style="margin-bottom:0">
+          <div class="search"><input class="input" id="inv-q" placeholder="Поиск по названию или ID предмета…" value="${esc(S.inv.q)}" autocomplete="off" spellcheck="false" /></div>
+          <label class="select-group">Папка/раздел
+            <select class="input" id="inv-group">
+              <option value="all">Все разделы (${groups.length})</option>
+              ${groups.map((g) => `<option value="${esc(g.key)}" ${S.inv.group === g.key ? "selected" : ""}>${esc(g.label)} (${g.items.length})</option>`).join("")}
+            </select>
+          </label>
+          <label class="select-group">Категория
+            <select class="input" id="inv-cat">
+              <option value="all">Все категории</option>
+              ${cats.map(([k, l]) => `<option value="${esc(k)}" ${S.inv.cat === k ? "selected" : ""}>${esc(l)}</option>`).join("")}
+            </select>
+          </label>
+          <button class="btn ghost small" data-action="inv-reset">Сбросить</button>
+        </div>
+      </div>
+      <div id="inv-count" class="muted" style="font-size:12px;margin:0 2px 10px">${invCountText()}</div>
+      <div id="inv-list">${invListHtml()}</div>`;
+  }
+
+  function invFiltered() {
+    if (!S.view) return [];
+    const q = S.inv.q.trim().toLowerCase();
+    return S.view.items.filter((it) => {
+      if (S.inv.group !== "all" && it.group !== S.inv.group) return false;
+      if (S.inv.cat !== "all" && it.category !== S.inv.cat) return false;
+      if (q && !(it.display_name || "").toLowerCase().includes(q) && !(it.name || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function invCountText() {
+    const total = S.view ? S.view.items.length : 0;
+    const shown = invFiltered().length;
+    return shown === total ? `Показаны все предметы: ${total}` : `Показано ${shown} из ${total}`;
+  }
+
+  function itemCardHtml(it) {
+    const stats = (it.stats || []).slice(0, 5);
+    const canEdit = !readOnly();
+    return `<div class="item-card" data-uid="${esc(it.uid)}">
+      <div class="item-ico">${it.icon ? `<img src="${esc(it.icon)}" alt=""/>` : glyphFor(it)}</div>
+      <div style="min-width:0">
+        <div class="item-name" title="${esc(it.display_name)}">${esc(it.display_name)}</div>
+        <div class="item-id" title="${esc(it.name)}">${esc(it.name)}</div>
+        <div class="item-tags">
+          <span class="tag cat">${esc(it.category_ru || it.category)}</span>
+          <span class="tag">${esc(it.type_ru || "")}</span>
+        </div>
+      </div>
+      <div class="item-stats">
+        ${stats.map((s) => `<span>${esc(s[0])}: <b>${esc(s[1])}</b></span>`).join("") || `<span class="faint">нет отображаемых статов</span>`}
+      </div>
+      <div class="item-actions">
+        <button class="btn small" data-action="edit-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"}>Изменить</button>
+        ${it.can_duplicate ? `<button class="btn small" data-action="duplicate-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"} title="Создать копию предмета">Дубль</button>` : ""}
+        ${it.can_delete ? `<button class="btn small danger" data-action="ask-delete-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"} title="Удалить предмет">✕</button>` : ""}
+      </div>
+    </div>`;
+  }
+
+  function invListHtml() {
+    const items = invFiltered();
+    if (!items.length) {
+      return `<div class="empty"><div class="big">⌕</div><b>Ничего не найдено.</b><br/>Измените запрос или сбросьте фильтры.</div>`;
+    }
+    const groups = new Map();
+    for (const it of items) {
+      if (!groups.has(it.group)) groups.set(it.group, { label: it.group_label, items: [] });
+      groups.get(it.group).items.push(it);
+    }
+    let html = "";
+    for (const g of groups.values()) {
+      html += `<div class="group-block">
+        <div class="group-head"><span class="group-title">${esc(g.label)}</span><span class="group-count">${g.items.length} шт.</span></div>
+        ${g.items.map(itemCardHtml).join("")}
+      </div>`;
+    }
+    return html;
+  }
+
+  function refreshInvList() {
+    const list = $("#inv-list");
+    if (list) list.innerHTML = invListHtml();
+    const cnt = $("#inv-count");
+    if (cnt) cnt.textContent = invCountText();
+  }
+
+  // ---- Item editor modal ----
+
+  function findItem(uid) {
+    return S.view ? S.view.items.find((i) => i.uid === uid) : null;
+  }
+
+  async function openItemEditor(uid) {
+    const item = findItem(uid);
+    if (!item) return;
+    S.modal = { type: "item", uid };
+    if (S.game !== "dl1") {
+      await ensureCatalog();
+      if (!S.modal || S.modal.uid !== uid) return;
+    }
+    const catalogHtml =
+      S.game !== "dl1" && S.catalog && S.catalog.length
+        ? `<datalist id="id-catalog">${S.catalog
+            .flatMap((t) => t.ids.map((id) => `<option value="${esc(id)}">${esc(t.tab)}</option>`))
+            .join("")}</datalist>`
+        : "";
+    const fields = (item.editable || [])
+      .map((f) => {
+        const limits = [];
+        if (f.soft_max != null) limits.push(`обычно ≤ ${f.soft_max}`);
+        if (f.hard_max != null) limits.push(`максимум ${f.hard_max}`);
+        const listAttr = f.key === "name" && S.game !== "dl1" ? `list="id-catalog"` : "";
+        return `<div class="field" data-field="${esc(f.key)}">
+          <label class="field-label">${esc(f.label)}
+            ${limits.length ? `<span class="field-limit">${esc(limits.join(" · "))}</span>` : ""}
+            <span class="over-tag hidden">за рамками обычных лимитов</span>
+          </label>
+          <input class="input ${f.kind === "text" ? "mono" : ""}" data-edit-key="${esc(f.key)}" data-kind="${esc(f.kind)}" data-original="${esc(f.value)}" data-soft="${f.soft_max == null ? "" : f.soft_max}" data-hard="${f.hard_max == null ? "" : f.hard_max}" value="${esc(f.value)}" ${listAttr} autocomplete="off" spellcheck="false" />
+          ${f.hint ? `<div class="field-hint">${esc(f.hint)}</div>` : ""}
+        </div>`;
+      })
+      .join("");
+    const stats = (item.stats || []).map((s) => `<span>${esc(s[0])}: <b>${esc(s[1])}</b></span>`).join(" ");
+    const body = `
+      <div class="item-editor-head">
+        <div class="item-ico">${item.icon ? `<img src="${esc(item.icon)}" alt=""/>` : glyphFor(item)}</div>
+        <div style="min-width:0">
+          <div class="name">${esc(item.display_name)}</div>
+          <div class="ident">${esc(item.name)}</div>
+          <div class="item-tags" style="margin-top:5px">
+            <span class="tag cat">${esc(item.category_ru || item.category)}</span>
+            <span class="tag">${esc(item.type_ru || "")}</span>
+            <span class="tag">${esc(item.group_label)}</span>
+          </div>
+        </div>
+      </div>
+      ${stats ? `<div class="note"><span class="item-stats">${stats}</span></div>` : ""}
+      <div class="spacer"></div>
+      <div class="form-grid">${fields || `<div class="note warn">У этого предмета нет редактируемых полей.</div>`}</div>
+      ${catalogHtml}`;
+    const foot = `
+      <div class="left">
+        ${item.can_duplicate && !readOnly() ? `<button class="btn small" data-action="duplicate-item" data-uid="${esc(item.uid)}">Дублировать</button>` : ""}
+        ${item.can_delete && !readOnly() ? `<button class="btn small danger" data-action="ask-delete-item" data-uid="${esc(item.uid)}">Удалить предмет</button>` : ""}
+      </div>
+      <button class="btn" data-action="close-modal">Отмена</button>
+      <button class="btn primary" data-action="apply-item" data-uid="${esc(item.uid)}" ${readOnly() ? "disabled" : ""}>Применить</button>`;
+    openModal(
+      `<div class="modal-head"><h3 class="modal-title">Редактирование предмета</h3><button class="x-btn" data-action="close-modal">×</button></div>
+       <div class="modal-body">${body}</div>
+       <div class="modal-foot">${foot}</div>`
+    );
+    evaluateLimits();
+  }
+
+  function evaluateLimits() {
+    $$(".field[data-field]").forEach((fieldEl) => {
+      const input = $("input[data-edit-key]", fieldEl);
+      if (!input) return;
+      const kind = input.dataset.kind;
+      const v = parseFloat(String(input.value).replace(",", "."));
+      const soft = input.dataset.soft === "" ? null : parseFloat(input.dataset.soft);
+      const over = Number.isFinite(v) && soft != null && Math.abs(v) > soft;
+      fieldEl.classList.toggle("over", over);
+      const tag = $(".over-tag", fieldEl);
+      if (tag) tag.classList.toggle("hidden", !over);
+      void kind;
+    });
+  }
+
+  async function applyItemEdits(uid) {
+    const item = findItem(uid);
+    if (!item) return;
+    const edits = [];
+    $$(".modal input[data-edit-key]").forEach((input) => {
+      const key = input.dataset.editKey;
+      const orig = input.dataset.original;
+      const val = input.value.trim();
+      if (val === String(orig).trim()) return;
+      const kind = input.dataset.kind;
+      if (kind === "int") {
+        if (!/^-?\d+$/.test(val)) {
+          throw new Error(`Поле «${key}»: ожидается целое число`);
+        }
+      } else if (kind === "float") {
+        if (!/^-?\d+([.,]\d+)?$/.test(val)) {
+          throw new Error(`Поле «${key}»: ожидается число`);
+        }
+      }
+      edits.push({ uid, key, value: val.replace(",", ".") });
+    });
+    if (!edits.length) {
+      toast("Значения не изменились", "info", 2000);
+      return;
+    }
+    setBusy(true);
+    try {
+      const view = await invoke("apply_changes", { req: { item_edits: edits } });
+      applyView(view);
+      toast("Предмет изменён. Не забудьте сохранить сейв.", "ok");
+      closeModal();
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function duplicateItem(uid) {
+    setBusy(true);
+    try {
+      const view = await invoke("apply_changes", { req: { duplicate_uids: [uid] } });
+      applyView(view);
+      toast("Создана копия предмета. Не забудьте сохранить сейв.", "ok");
+      closeModal();
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteItemConfirmed(uid) {
+    const item = findItem(uid);
+    if (!item) return;
+    closeModal();
+    const ok = await confirmDialog({
+      title: "Удалить предмет?",
+      text: `Предмет «${item.display_name}» (${item.name}) будет удалён из сейва. Пока изменения не сохранены, файл на диске не меняется; после сохранения вернуть предмет можно только из бэкапа.`,
+      confirmLabel: "Удалить",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const view = await invoke("apply_changes", { req: { delete_uids: [uid] } });
+      applyView(view);
+      toast("Предмет удалён. Не забудьте сохранить сейв.", "ok");
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Skills
+  // ---------------------------------------------------------------------
+
+  const skillDirty = new Map();
+
+  function pageSkills() {
+    if (!saveOpen()) {
+      return `<div class="page-head"><div><h1 class="page-title">Навыки</h1></div></div>
+        <div class="empty"><div class="big">✦</div><b>Сейв не открыт.</b></div>`;
+    }
+    const v = S.view;
+    const skills = v.skills || [];
+    if (!skills.length) {
+      return `<div class="page-head"><div><h1 class="page-title">Навыки</h1></div></div>
+        <div class="empty"><div class="big">✦</div><b>Навыки не найдены в этом сейве.</b></div>`;
+    }
+    const groups = new Map();
+    for (const s of skills) {
+      if (!groups.has(s.group_label)) groups.set(s.group_label, []);
+      groups.get(s.group_label).push(s);
+    }
+    let body = "";
+    for (const [label, arr] of groups) {
+      body += `<div class="card"><div class="card-head"><h3 class="card-title"><span class="dot"></span>${esc(label)}</h3><span class="group-count">${arr.length} шт.</span></div>`;
+      body += arr
+        .map(
+          (s) => `<div class="skill-row">
+            <div style="min-width:0"><div class="skill-name">${esc(s.display_name)}</div><div class="skill-id">${esc(s.name)}</div></div>
+            ${
+              s.editable && !readOnly()
+                ? `<input class="input sm" type="number" min="0" max="65535" step="1" data-skill-uid="${esc(s.uid)}" data-original="${s.points}" value="${s.points}" />
+                   <span class="muted" style="font-size:12px">очков (u16)</span>`
+                : `<div class="num">${s.points}</div><span class="muted" style="font-size:12px">только просмотр</span>`
+            }
+          </div>`
+        )
+        .join("");
+      body += `</div>`;
+    }
+    const note =
+      S.game === "dl1"
+        ? `<div class="note warn">Навыки DL1 в этой версии доступны только для просмотра: их структура в сейве отличается от DL2/Beast. Item List и остальные разделы работают как обычно.</div>`
+        : `<div class="note info">Очки навыков меняются в пределах u16 (0–65535). После применения изменения попадут в память редактора — сохраните сейв, чтобы записать их.</div>`;
+    const dirtyCount = skillDirty.size;
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Навыки</h1>
+          <div class="page-sub">Базовые и легендарные навыки из сейва. Значения применяются только после нажатия «Применить изменения».</div>
+        </div>
+        <div class="page-actions">
+          <button class="btn primary" data-action="apply-skills" ${dirtyCount === 0 || readOnly() ? "disabled" : ""}>Применить изменения (${dirtyCount})</button>
+        </div>
+      </div>
+      ${note}
+      ${body}`;
+  }
+
+  function collectSkillInput(input) {
+    const uid = input.dataset.skillUid;
+    const orig = input.dataset.original;
+    if (input.value.trim() === orig) skillDirty.delete(uid);
+    else skillDirty.set(uid, input.value.trim());
+    const btn = $('[data-action="apply-skills"]');
+    if (btn) {
+      btn.disabled = skillDirty.size === 0 || readOnly();
+      btn.textContent = `Применить изменения (${skillDirty.size})`;
+    }
+  }
+
+  async function applySkills() {
+    const edits = [];
+    for (const [uid, val] of skillDirty) {
+      if (!/^\d+$/.test(val)) {
+        handleError("Очки навыка должны быть целым неотрицательным числом");
+        return;
+      }
+      const n = Number(val);
+      if (n < 0 || n > 65535) {
+        handleError("Очки навыка должны быть в диапазоне 0…65535");
+        return;
+      }
+      edits.push({ uid, points: n });
+    }
+    if (!edits.length) return;
+    setBusy(true);
+    try {
+      const view = await invoke("apply_changes", { req: { skill_edits: edits } });
+      skillDirty.clear();
+      applyView(view);
+      toast("Навыки изменены. Не забудьте сохранить сейв.", "ok");
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Presets
+  // ---------------------------------------------------------------------
+
+  function pagePresets() {
+    const canUse = saveOpen() && !readOnly();
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Пресеты</h1>
+          <div class="page-sub">Пресет — это набор предметов со статами из открытого сейва. Его можно применить к другому сейву той же игры: совпадающие предметы получат статы из пресета. Пресеты DL1, DL2 и Beast несовместимы между собой.</div>
+        </div>
+        <div class="page-actions">
+          <button class="btn" data-action="import-preset">Импортировать из файла…</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Создать пресет из текущего сейва</h3>
+            <p class="card-desc">В пресет попадут все предметы открытого сейва с их статами${saveOpen() ? ` (${S.view.items.length} шт.)` : ""}. ${canUse ? "" : "Откройте сейв в режиме редактирования, чтобы создавать пресеты."}</p>
+          </div>
+        </div>
+        <div class="flex">
+          <input class="input" id="preset-title" placeholder="Название пресета, например «Топ оружие»" style="max-width:360px" ${saveOpen() ? "" : "disabled"} />
+          <button class="btn primary" data-action="save-preset" ${saveOpen() ? "" : "disabled"}>Сохранить в редакторе</button>
+          <button class="btn" data-action="export-preset" ${saveOpen() ? "" : "disabled"}>Экспортировать в файл…</button>
+        </div>
+        <div class="note" style="margin-top:10px">Пресет умеет менять только статы уже имеющихся предметов (количество, прочность, уровень, сид, ремонты). Если предмета из пресета в целевом сейве нет, он будет пропущен — добавлять новые предметы в сейв пресет не может. Пропуски показываются в отчёте после применения.</div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title"><span class="dot"></span>Мои пресеты <span class="group-count">${S.presets.length}</span></h3>
+          <button class="btn small ghost" data-action="refresh-presets">Обновить</button>
+        </div>
+        <div id="presets-root">${presetsHtml()}</div>
+      </div>`;
+  }
+
+  function presetsHtml() {
+    if (!S.presets.length) {
+      return `<div class="empty"><div class="big">❖</div><b>Пресетов пока нет.</b><br/>Создайте пресет из открытого сейва или импортируйте файл <span class="mono">*.dlpreset.json</span>.</div>`;
+    }
+    return S.presets
+      .map(
+        (p) => `<div class="row-card ${p.valid ? "" : "invalid"}">
+        <div class="ico">${p.valid ? "❖" : "⚠"}</div>
+        <div class="body">
+          <div class="title">${esc(p.title)}
+            ${p.valid ? `<span class="chip ok no-dot">подходит для ${esc(gameTitle())}</span>` : `<span class="chip err no-dot">другая игра: ${esc(p.game)}</span>`}
+            <span class="tag">${p.items_count} предмет(ов)</span>
+          </div>
+          <div class="meta">${esc(fmtDate(p.created_at))} · ${esc(p.file_name)}</div>
+        </div>
+        <div class="actions">
+          <button class="btn small primary" data-action="apply-preset" data-path="${esc(p.path)}" ${!p.valid || !saveOpen() || readOnly() ? "disabled" : ""} title="${!saveOpen() ? "Сначала откройте сейв" : readOnly() ? "Сейв только для чтения" : "Применить пресет к открытому сейву"}">Применить</button>
+          <button class="btn small danger" data-action="delete-preset" data-path="${esc(p.path)}">Удалить</button>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+
+  async function savePreset(exportToFile) {
+    const title = ($("#preset-title") || {}).value || "";
+    try {
+      if (exportToFile) {
+        const path = await invoke("export_preset", { title, uids: [] });
+        if (path) toast(`Пресет сохранён в файл: ${path}`, "ok", 5200);
+      } else {
+        const info = await invoke("save_preset", { title, uids: [] });
+        toast(`Пресет «${info.title}» сохранён (${info.items_count} предметов)`, "ok");
+        await loadPresets();
+        render();
+      }
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  async function importPreset() {
+    try {
+      const path = await invoke("pick_file", { kind: "preset" });
+      if (!path) return;
+      const info = await invoke("import_preset", { path });
+      toast(`Пресет «${info.title}» импортирован (${info.items_count} предметов)`, "ok");
+      await loadPresets();
+      render();
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  async function applyPreset(path) {
+    setBusy(true);
+    try {
+      const res = await invoke("apply_preset", { path });
+      applyView(res.view);
+      if (res.skipped && res.skipped.length) {
+        toast(res.message, "warn", 7000);
+        openModal(
+          `<div class="modal-head"><h3 class="modal-title">Пресет применён с пропусками</h3><button class="x-btn" data-action="close-modal">×</button></div>
+           <div class="modal-body">
+             <div class="note ok">Изменено предметов: <b>${res.applied}</b>.</div>
+             <div class="note warn"><b>Пропущены (нет в этом сейве или нечего менять):</b><br/>${res.skipped.map(esc).join("<br/>")}</div>
+           </div>
+           <div class="modal-foot"><button class="btn primary" data-action="close-modal">Понятно</button></div>`,
+          { narrow: false }
+        );
+      } else {
+        toast(res.message, "ok", 5200);
+      }
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deletePreset(path) {
+    const ok = await confirmDialog({ title: "Удалить пресет?", text: "Файл пресета будет удалён с диска.", confirmLabel: "Удалить", danger: true });
+    if (!ok) return;
+    try {
+      await invoke("delete_preset", { path });
+      await loadPresets();
+      render();
+      toast("Пресет удалён", "ok", 2200);
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Item List
+  // ---------------------------------------------------------------------
+
+  function ilAvailableFields() {
+    if (!S.view) return [];
+    return LIST_FIELDS.filter((f) => S.view.items.some((i) => i.list_fields_ru[f] || i.list_fields_en[f]));
+  }
+
+  function ilVisibleItems() {
+    if (!S.view) return [];
+    const q = S.il.q.trim().toLowerCase();
+    return S.view.items.filter((it) => {
+      if (S.il.cat !== "all" && it.category !== S.il.cat) return false;
+      if (q && !(it.display_name || "").toLowerCase().includes(q) && !(it.name || "").toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }
+
+  function pageItemList() {
+    if (!saveOpen()) {
+      return `<div class="page-head"><div><h1 class="page-title">Item List</h1></div></div>
+        <div class="empty"><div class="big">≡</div><b>Сейв не открыт.</b><br/>Откройте сохранение: Item List собирает список из предметов инвентаря и хранилища этого сейва.</div>`;
+    }
+    const v = S.view;
+    const avail = ilAvailableFields();
+    const cats = itemCategories(v);
+    const lang = S.il.language;
+    const fmt = S.il.format;
+    const selCount = S.view.items.filter((i) => S.il.selected.has(i.uid)).length;
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Item List</h1>
+          <div class="page-sub">Выберите предметы и поля, язык и формат — и экспортируйте список в <span class="mono">.txt</span>. Источник — предметы из открытого сейва (${v.items.length} шт.).</div>
+        </div>
+        <div class="page-actions">
+          <span class="chip accent no-dot" id="il-sel-chip">Выбрано: ${selCount}</span>
+        </div>
+      </div>
+      <div class="il-layout">
+        <div>
+          <div class="card">
+            <div class="card-head"><h3 class="card-title"><span class="dot"></span>1. Предметы</h3><span class="group-count" id="il-visible-count"></span></div>
+            <div class="toolbar">
+              <div class="search"><input class="input" id="il-q" placeholder="Поиск по названию или ID…" value="${esc(S.il.q)}" autocomplete="off" spellcheck="false" /></div>
+              <select class="input" id="il-cat" style="width:auto;min-width:150px">
+                <option value="all">Все категории</option>
+                ${cats.map(([k, l]) => `<option value="${esc(k)}" ${S.il.cat === k ? "selected" : ""}>${esc(l)}</option>`).join("")}
+              </select>
+              <button class="btn small" data-action="il-select-visible">Выбрать видимые</button>
+              <button class="btn small ghost" data-action="il-select-none">Снять все</button>
+            </div>
+            <div class="il-items" id="il-items">${ilItemsHtml()}</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3 class="card-title"><span class="dot"></span>2. Поля</h3><span class="group-count">${S.il.fields.size} из ${avail.length}</span></div>
+            <div class="il-fields">
+              ${avail
+                .map(
+                  (f) => `<label class="check"><input type="checkbox" data-il-field="${f}" ${S.il.fields.has(f) ? "checked" : ""} /> ${esc(FIELD_LABELS[f][lang === "en" ? 1 : 0])} <span class="faint mono" style="font-size:10.5px">${f}</span></label>`
+                )
+                .join("")}
+            </div>
+            <div class="card-head" style="margin-top:4px"><h3 class="card-title"><span class="dot"></span>3. Язык и формат</h3></div>
+            <div class="il-options">
+              <div class="radio-group" id="il-lang-group">
+                <label class="radio-pill ${lang === "ru" ? "on" : ""}"><input type="radio" name="il-lang" value="ru" ${lang === "ru" ? "checked" : ""}/>Русский</label>
+                <label class="radio-pill ${lang === "en" ? "on" : ""}"><input type="radio" name="il-lang" value="en" ${lang === "en" ? "checked" : ""}/>English</label>
+              </div>
+              <div class="radio-group" id="il-format-group">
+                <label class="radio-pill ${fmt === "lines" ? "on" : ""}"><input type="radio" name="il-format" value="lines" ${fmt === "lines" ? "checked" : ""}/>Блоки по строкам</label>
+                <label class="radio-pill ${fmt === "comma" ? "on" : ""}"><input type="radio" name="il-format" value="comma" ${fmt === "comma" ? "checked" : ""}/>Одна строка через запятую</label>
+              </div>
+            </div>
+            <div class="note">«Блоки по строкам» — каждый предмет отдельным блоком «Поле: значение», блоки разделены пустой строкой. «Через запятую» — каждый предмет одной строкой: «Поле: значение, Поле: значение».</div>
+          </div>
+        </div>
+        <div>
+          <div class="card">
+            <div class="card-head">
+              <h3 class="card-title"><span class="dot"></span>Предпросмотр</h3>
+              <div class="flex">
+                <button class="btn small" data-action="il-copy">Копировать</button>
+                <button class="btn small primary" data-action="il-export">Экспортировать .txt</button>
+              </div>
+            </div>
+            <pre class="preview selectable" id="il-preview">${esc(S.previewText || "Выберите предметы и поля — здесь появится текст.")}</pre>
+            <div class="il-summary" id="il-summary">${esc(S.previewInfo)}</div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function ilItemsHtml() {
+    const items = ilVisibleItems();
+    const vc = $("#il-visible-count");
+    if (vc) vc.textContent = `показано ${items.length}`;
+    if (!items.length) return `<div class="empty" style="margin:6px">Ничего не найдено</div>`;
+    return items
+      .map(
+        (it) => `<label class="il-item">
+          <input type="checkbox" data-il-item="${esc(it.uid)}" ${S.il.selected.has(it.uid) ? "checked" : ""} />
+          <span class="item-ico" style="width:28px;height:28px;flex:0 0 28px;font-size:14px;border-radius:7px">${it.icon ? `<img src="${esc(it.icon)}" alt=""/>` : glyphFor(it)}</span>
+          <span class="nm" title="${esc(it.name)}">${esc(it.display_name)}</span>
+          <span class="sub">${esc(it.type_ru || it.category_ru || "")}</span>
+        </label>`
+      )
+      .join("");
+  }
+
+  function ilRequest() {
+    const avail = ilAvailableFields();
+    const fields = LIST_FIELDS.filter((f) => S.il.fields.has(f) && avail.includes(f));
+    const ids = S.view ? S.view.items.filter((i) => S.il.selected.has(i.uid)).map((i) => i.uid) : [];
+    return { item_uids: ids, fields, language: S.il.language, format: S.il.format };
+  }
+
+  function updateSelChip() {
+    const chip = $("#il-sel-chip");
+    if (chip && S.view) chip.textContent = `Выбрано: ${S.view.items.filter((i) => S.il.selected.has(i.uid)).length}`;
+  }
+
+  async function updatePreview() {
+    if (!S.view) return;
+    const tok = ++S.ilTok;
+    const req = ilRequest();
+    if (!req.item_uids.length) {
+      S.previewText = "Отметьте хотя бы один предмет.";
+      S.previewInfo = "";
+      paintPreview();
+      return;
+    }
+    if (!req.fields.length) {
+      S.previewText = "Отметьте хотя бы одно поле.";
+      S.previewInfo = "";
+      paintPreview();
+      return;
+    }
+    try {
+      const text = await invoke("render_export", { req });
+      if (tok !== S.ilTok) return;
+      S.previewText = text;
+      const lines = text.split("\n\n").length;
+      S.previewInfo = `Предметов: ${req.item_uids.length} · полей: ${req.fields.length} · блоков в тексте: ${lines} · символов: ${text.length}`;
+    } catch (e) {
+      if (tok !== S.ilTok) return;
+      S.previewText = typeof e === "string" ? e : String(e);
+      S.previewInfo = "";
+    }
+    paintPreview();
+  }
+
+  function paintPreview() {
+    const pre = $("#il-preview");
+    if (pre) pre.textContent = S.previewText || "Выберите предметы и поля — здесь появится текст.";
+    const sum = $("#il-summary");
+    if (sum) sum.textContent = S.previewInfo;
+  }
+
+  async function saveExportPrefs() {
+    if (!S.settings) return;
+    const merged = { ...S.settings, export_language: S.il.language, export_format: S.il.format };
+    try {
+      const s = await invoke("update_settings", { settings: merged });
+      S.settings = s;
+      S.boot.info.settings = s;
+    } catch (_) {
+      /* не критично */
+    }
+  }
+
+  function onIlLanguageChange(lang) {
+    S.il.language = lang;
+    $$("#il-lang-group .radio-pill").forEach((p) => p.classList.toggle("on", $("input", p).value === lang));
+    const labels = $$(".il-fields .check");
+    const avail = ilAvailableFields();
+    labels.forEach((lab, i) => {
+      const f = avail[i];
+      if (f) lab.childNodes[2].textContent = " " + FIELD_LABELS[f][lang === "en" ? 1 : 0] + " ";
+    });
+    saveExportPrefs();
+    updatePreview();
+  }
+
+  function onIlFormatChange(fmt) {
+    S.il.format = fmt;
+    $$("#il-format-group .radio-pill").forEach((p) => p.classList.toggle("on", $("input", p).value === fmt));
+    saveExportPrefs();
+    updatePreview();
+  }
+
+  async function exportItemList() {
+    const req = ilRequest();
+    if (!req.item_uids.length) {
+      toast("Отметьте хотя бы один предмет", "warn");
+      return;
+    }
+    if (!req.fields.length) {
+      toast("Отметьте хотя бы одно поле", "warn");
+      return;
+    }
+    try {
+      const res = await invoke("export_list", { req, path: null });
+      toast(`Список сохранён: ${res.path} (${fmtSize(res.bytes)})`, "ok", 6000);
+    } catch (e) {
+      const msg = typeof e === "string" ? e : String(e);
+      if (msg.includes("отменён")) toast("Экспорт отменён", "info", 2200);
+      else handleError(e);
+    }
+  }
+
+  async function copyPreview() {
+    const text = S.previewText || "";
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Текст скопирован в буфер обмена", "ok", 2200);
+    } catch (_) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        toast("Текст скопирован", "ok", 2200);
+      } catch (e2) {
+        toast("Не удалось скопировать", "err");
+      }
+      ta.remove();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Backups
+  // ---------------------------------------------------------------------
+
+  function pageBackups() {
+    const dir = S.boot ? S.boot.backups_dir : "";
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Бэкапы</h1>
+          <div class="page-sub">Ручные и автоматические копии сохранений. Автобэкапы делаются перед каждой записью, установкой в слот и восстановлением; их количество и папка настраиваются.</div>
+        </div>
+        <div class="page-actions">
+          <button class="btn" data-action="refresh-backups">Обновить</button>
+          <button class="btn ghost" data-action="goto" data-tab="settings">Настройки бэкапов</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Создать бэкап сейчас</h3>
+            <p class="card-desc">Снимок открытого сейва в папку бэкапов. ${saveOpen() ? `Файл: ${esc(S.view.file_name)}` : "Откройте сейв, чтобы создать бэкап."}</p>
+          </div>
+        </div>
+        <div class="flex">
+          <input class="input" id="backup-note" placeholder="Заметка (необязательно), например «до правки навыков»" style="max-width:420px" />
+          <button class="btn primary" data-action="create-backup" ${saveOpen() ? "" : "disabled"}>Создать бэкап</button>
+        </div>
+        <div class="note" style="margin-top:10px">Папка бэкапов: <span class="mono selectable">${esc(dir)}</span> · хранить последних: <b>${S.settings ? S.settings.max_backups : "—"}</b> · автобэкап перед записью: <b>${S.settings && S.settings.auto_backup ? "вкл" : "выкл"}</b></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title"><span class="dot"></span>Список бэкапов <span class="group-count">${S.backups.length}</span></h3>
+        </div>
+        <div id="backups-root">${backupsHtml()}</div>
+      </div>`;
+  }
+
+  function backupsHtml() {
+    if (!S.backups.length) {
+      return `<div class="empty"><div class="big">⟲</div><b>Бэкапов пока нет.</b><br/>Создайте первый бэкап кнопкой выше — или он появится автоматически перед первой записью сейва.</div>`;
+    }
+    return S.backups
+      .map(
+        (b) => `<div class="row-card">
+        <div class="ico">⟲</div>
+        <div class="body">
+          <div class="title">${esc(b.source_name)} <span class="tag">${fmtSize(b.size)}</span></div>
+          <div class="meta">${esc(b.created_at)} · ${esc(b.file_name)}${b.note ? ` · <span class="accent">${esc(b.note)}</span>` : ""}</div>
+        </div>
+        <div class="actions">
+          <button class="btn small primary" data-action="restore-backup" data-path="${esc(b.path)}" title="${saveOpen() ? "Восстановить в открытый сейв" : "Сначала откройте сейв"}">Восстановить</button>
+          <button class="btn small" data-action="export-backup" data-path="${esc(b.path)}">Экспорт…</button>
+          <button class="btn small danger" data-action="delete-backup" data-path="${esc(b.path)}">Удалить</button>
+        </div>
+      </div>`
+      )
+      .join("");
+  }
+
+  async function createBackup(note) {
+    setBusy(true);
+    try {
+      const entry = await invoke("create_backup", { note: note || "" });
+      toast(`Бэкап создан: ${entry.file_name}`, "ok");
+      await loadBackups();
+      if (S.tab === "backups" || S.tab === "overview") render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restoreBackup(path) {
+    const b = S.backups.find((x) => x.path === path);
+    const ok = await confirmDialog({
+      title: "Восстановить бэкап?",
+      text: `Бэкап ${b ? b.file_name : path} будет записан в открытый сейв (${S.view ? S.view.path : "—"}). Текущее содержимое файла сначала попадёт в новый бэкап.`,
+      confirmLabel: "Восстановить",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const view = await invoke("restore_backup", { path });
+      applyView(view, { newFile: true });
+      toast("Бэкап восстановлен в сейв", "ok");
+      await loadBackups();
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteBackup(path) {
+    const ok = await confirmDialog({ title: "Удалить бэкап?", text: "Файл бэкапа будет удалён с диска без возможности восстановления.", confirmLabel: "Удалить", danger: true });
+    if (!ok) return;
+    try {
+      await invoke("delete_backup", { path });
+      await loadBackups();
+      render();
+      toast("Бэкап удалён", "ok", 2200);
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  async function exportBackup(path) {
+    try {
+      const dest = await invoke("export_backup", { path });
+      if (dest) toast(`Бэкап сохранён: ${dest}`, "ok", 5000);
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Page: Settings
+  // ---------------------------------------------------------------------
+
+  function settingRow(name, desc, ctl, wide) {
+    return `<div class="set-row ${wide ? "wide" : ""}">
+      <div class="set-text"><div class="set-name">${name}</div><div class="set-desc">${desc}</div></div>
+      <div class="set-ctl">${ctl}</div>
+    </div>`;
+  }
+
+  function pageSettings() {
+    const s = S.settings || {};
+    const b = S.boot;
+    let candidates = S.coverCandidates || [];
+    const candHtml = candidates.length
+      ? `<div class="note info" style="margin-top:6px">Найдено изображений для фона: <b>${candidates.length}</b>. Первое подходящее используется автоматически. <span class="mono selectable">${esc(candidates[0])}</span></div>`
+      : `<div class="note warn" style="margin-top:6px">Обложка для этой игры не найдена (нет файлов в кэше Steam и обоев в папке игры). Используется собственный тематический фон — можно выбрать своё изображение.</div>`;
+    const installed = b && b.installed_display ? b.installed_display : "не определена";
+    return `
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">Настройки</h1>
+          <div class="page-sub">Настройки применяются сразу и сохраняются в профиле редактора ${esc(profile().title)}.</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Версия игры</h3></div>
+        <div class="grid cols-3" style="margin-bottom:12px">
+          <div class="stat"><div class="stat-label">Поддерживаемая версия</div><div class="stat-value accent">${esc(b ? b.supported_display : "")}</div><div class="stat-note">записана в профиль редактора</div></div>
+          <div class="stat"><div class="stat-label">Ваша версия игры</div><div class="stat-value">${esc(installed)}</div><div class="stat-note">${S.view ? "сейв: " + esc(S.view.game_version) : "откройте сейв, чтобы увидеть версию из файла"}</div></div>
+          <div class="stat"><div class="stat-label">Папка игры</div><div class="stat-value" style="font-size:12.5px;overflow-wrap:anywhere">${esc(b && b.game_dir ? b.game_dir : "не найдена")}</div><div class="stat-note">${b && b.game_exe ? esc(b.game_exe) : "укажите папку вручную, если игра установлена нестандартно"}</div></div>
+        </div>
+        ${settingRow(
+          "Папка или exe игры",
+          "Нужна, если игра установлена не в стандартном месте Steam: по ней редактор определяет версию игры и ищет обложку. Оставьте пустым для автоопределения.",
+          `<div class="path-line" style="min-width:420px;flex:1 1 420px">
+             <input class="input mono" data-setting="game_path" data-kind="path" placeholder="Автоопределение (Steam)" value="${esc(s.game_path || "")}" />
+             <button class="btn small" data-action="pick-game-exe">Выбрать exe…</button>
+             <button class="btn small ghost" data-action="clear-setting" data-key="game_path">Сбросить</button>
+           </div>`,
+          true
+        )}
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Бэкапы</h3></div>
+        ${settingRow(
+          "Автобэкап перед записью",
+          "Перед каждой перезаписью открытого сейва (и перед сохранением копии поверх существующего файла) создаётся резервная копия.",
+          `<label class="check"><input type="checkbox" data-setting="auto_backup" data-kind="bool" ${s.auto_backup ? "checked" : ""}/> Включён</label>`
+        )}
+        ${settingRow(
+          "Бэкап перед установкой в слот",
+          "Перед записью сейва в другой слот существующий файл слота сохраняется в бэкап.",
+          `<label class="check"><input type="checkbox" data-setting="backup_before_install" data-kind="bool" ${s.backup_before_install ? "checked" : ""}/> Включён</label>`
+        )}
+        ${settingRow(
+          "Хранить последних копий",
+          "Ротация автобэкапов: при превышении лимита самые старые копии удаляются. Ручные бэкапы тоже участвуют в ротации.",
+          `<input class="input" type="number" min="1" max="500" step="1" style="width:110px" data-setting="max_backups" data-kind="int" value="${s.max_backups != null ? s.max_backups : 20}" />`
+        )}
+        ${settingRow(
+          "Папка бэкапов",
+          `Куда складывать копии. По умолчанию: <span class="mono">${esc(b ? b.info.data_dir : "")}\\backups</span>`,
+          `<div class="path-line" style="min-width:420px;flex:1 1 420px">
+             <input class="input mono" data-setting="backup_dir" data-kind="path" placeholder="По умолчанию (папка редактора)" value="${esc(s.backup_dir || "")}" />
+             <button class="btn small" data-action="pick-backup-dir">Выбрать папку…</button>
+             <button class="btn small ghost" data-action="clear-setting" data-key="backup_dir">Сбросить</button>
+           </div>`,
+          true
+        )}
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Фон редактора</h3></div>
+        ${settingRow(
+          "Затемнённая обложка игры",
+          "Фоном ставится обложка вашей игры, найденная локально (кэш Steam или обои в папке игры), под затемняющим слоем. В поставку редактора изображения не входят.",
+          `<label class="check"><input type="checkbox" data-setting="use_cover" data-kind="bool" ${s.use_cover ? "checked" : ""}/> Использовать обложку</label>`
+        )}
+        ${settingRow(
+          "Своё изображение для фона",
+          "Можно выбрать собственный файл (jpg/png/webp). Если обложка мешает читаемости — выключите её или выберите однотонный тематический фон.",
+          `<div class="path-line" style="min-width:420px;flex:1 1 420px">
+             <input class="input mono" data-setting="cover_path" data-kind="path" placeholder="Автопоиск обложки" value="${esc(s.cover_path || "")}" />
+             <button class="btn small" data-action="pick-cover">Выбрать изображение…</button>
+             <button class="btn small ghost" data-action="clear-setting" data-key="cover_path">Сбросить</button>
+           </div>`,
+          true
+        )}
+        ${candHtml}
+        <div class="flex" style="margin-top:10px">
+          <button class="btn small" data-action="preview-cover">Обновить фон</button>
+          <span class="faint" style="font-size:12px">Изменения фона применяются сразу после сохранения настройки.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Item List по умолчанию</h3></div>
+        ${settingRow(
+          "Язык экспорта",
+          "Язык подписей полей в экспортируемом .txt. Переключается и на самой странице Item List.",
+          `<select class="input" style="width:190px" data-setting="export_language" data-kind="text">
+             <option value="ru" ${s.export_language !== "en" ? "selected" : ""}>Русский</option>
+             <option value="en" ${s.export_language === "en" ? "selected" : ""}>English</option>
+           </select>`
+        )}
+        ${settingRow(
+          "Формат экспорта",
+          "Блоки по строкам или один абзац через запятую для каждого предмета.",
+          `<select class="input" style="width:260px" data-setting="export_format" data-kind="text">
+             <option value="lines" ${s.export_format !== "comma" ? "selected" : ""}>Блоки по строкам</option>
+             <option value="comma" ${s.export_format === "comma" ? "selected" : ""}>Одна строка через запятую</option>
+           </select>`
+        )}
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Папки и сведения</h3></div>
+        <div class="note">Данные редактора: <span class="mono selectable">${esc(b ? b.info.data_dir : "")}</span></div>
+        <div class="note">Бэкапы: <span class="mono selectable">${esc(b ? b.backups_dir : "")}</span></div>
+        <div class="note">Пресеты: <span class="mono selectable">${esc(b ? b.presets_dir : "")}</span></div>
+        <div class="note">Версия редактора: <b>0.1.0</b> · Игра: <b>${esc(profile().title)}</b> · Steam App ID: <b>${esc(String(profile().steam_app_id || ""))}</b></div>
+        <div class="note warn">Редактор не является официальным продуктом Techland. Иконки, названия предметов и обложка читаются из вашей локальной установки игры и не распространяются вместе с программой. Перед правками делайте бэкап; после записи проверяйте копию в игре.</div>
+      </div>`;
+  }
+
+  async function saveSettingFromControl(el) {
+    const key = el.dataset.setting;
+    const kind = el.dataset.kind;
+    let value;
+    if (kind === "bool") value = !!el.checked;
+    else if (kind === "int") {
+      const n = parseInt(el.value, 10);
+      if (!Number.isFinite(n) || n < 1) {
+        toast("Введите целое число не меньше 1", "warn");
+        el.value = S.settings.max_backups;
+        return;
+      }
+      value = Math.min(500, n);
+      el.value = value;
+    } else {
+      value = el.value.trim();
+      if (kind === "path" && value === "") value = null;
+    }
+    const patch = { [key]: value };
+    const merged = { ...S.settings, ...patch };
+    try {
+      const s = await invoke("update_settings", { settings: merged });
+      S.settings = s;
+      S.boot.info.settings = s;
+      const needBoot = ["game_path", "backup_dir", "cover_path"].includes(key);
+      const coverChanged = ["cover_path", "use_cover", "game_path"].includes(key);
+      if (needBoot) {
+        await reloadBoot();
+        S.slots = null;
+        ensureSlots(true);
+        if (key === "game_path") {
+          S.coverCandidates = await invoke("cover_candidates_list").catch(() => []);
+          await loadCover();
+        }
+      }
+      if (coverChanged) await loadCover();
+      toast("Настройки сохранены", "ok", 1800);
+      if (S.tab === "settings") render();
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Modal helpers
+  // ---------------------------------------------------------------------
+
+  function openModal(innerHtml, opts = {}) {
+    const root = $("#modal-root");
+    root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><div class="modal ${opts.narrow ? "narrow" : ""}">${innerHtml}</div></div>`;
+  }
+
+  function closeModal() {
+    const root = $("#modal-root");
+    if (!root) return;
+    if (S.confirmResolve) {
+      const r = S.confirmResolve;
+      S.confirmResolve = null;
+      r(false);
+    }
+    root.innerHTML = "";
+    S.modal = null;
+  }
+
+  function confirmDialog({ title, text, confirmLabel = "Подтвердить", danger = false }) {
+    return new Promise((resolve) => {
+      S.confirmResolve = resolve;
+      openModal(
+        `<div class="modal-head"><h3 class="modal-title">${esc(title)}</h3><button class="x-btn" data-action="close-modal">×</button></div>
+         <div class="modal-body"><div class="note ${danger ? "warn" : ""}">${esc(text)}</div></div>
+         <div class="modal-foot">
+           <button class="btn" data-action="confirm-no">Отмена</button>
+           <button class="btn ${danger ? "danger" : "primary"}" data-action="confirm-yes">${esc(confirmLabel)}</button>
+         </div>`,
+        { narrow: true }
+      );
+    });
+  }
+
+  function resolveConfirm(v) {
+    const r = S.confirmResolve;
+    S.confirmResolve = null;
+    const root = $("#modal-root");
+    if (root) root.innerHTML = "";
+    if (r) r(v);
+  }
+
+  // ---------------------------------------------------------------------
+  // Save actions
+  // ---------------------------------------------------------------------
+
+  async function doSave() {
+    if (!saveOpen() || readOnly()) return;
+    setBusy(true);
+    try {
+      const res = await invoke("save_overwrite");
+      applyView(res.view);
+      S.il.fields.size; // no-op keep
+      toast(res.message, "ok", 5000);
+      await loadBackups();
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function doSaveAs() {
+    if (!saveOpen() || readOnly()) return;
+    try {
+      const name = S.view.file_name || "save.sav";
+      const path = await invoke("pick_save_path", { defaultName: name });
+      if (!path) return;
+      setBusy(true);
+      const res = await invoke("save_as", { path });
+      applyView(res.view);
+      toast(res.message, "ok", 5000);
+      await loadBackups();
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function installToSlot() {
+    const sel = $("#install-select");
+    if (!sel || !sel.value) return;
+    const dest = sel.value;
+    const name = dest.split(/[\\/]/).pop();
+    const ok = await confirmDialog({
+      title: "Установить сейв в слот?",
+      text: `Текущие изменения будут записаны в файл слота ${name}. Существующий файл слота сначала попадёт в бэкап. Продолжить?`,
+      confirmLabel: "Установить",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await invoke("install_slot", { path: dest });
+      toast(res.message, "ok", 6000);
+      await loadBackups();
+      await ensureSlots(true);
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Event handling
+  // ---------------------------------------------------------------------
+
+  async function onClick(e) {
+    const target = e.target.closest("[data-action]");
+    if (!target) {
+      if (e.target.matches && e.target.matches("[data-modal-backdrop]")) {
+        if (S.confirmResolve) resolveConfirm(false);
+        else closeModal();
+      }
+      return;
+    }
+    const action = target.dataset.action;
+    if (target.disabled) return;
+
+    switch (action) {
+      case "nav":
+        switchTab(target.dataset.tab);
+        break;
+      case "goto":
+        switchTab(target.dataset.tab);
+        break;
+      case "open-file":
+        await openSaveDialog();
+        break;
+      case "open-slot":
+        await openSavePath(target.dataset.path);
+        break;
+      case "refresh-slots":
+        S.slots = null;
+        if (S.tab !== "overview") switchTab("overview");
+        else render();
+        ensureSlots(true);
+        break;
+      case "close-save": {
+        const ok = await confirmDialog({
+          title: "Закрыть сейв?",
+          text: "Несохранённые изменения в памяти редактора будут потеряны. Файл на диске не изменится.",
+          confirmLabel: "Закрыть без сохранения",
+          danger: true,
+        });
+        if (!ok) break;
+        try {
+          await invoke("close_save");
+        } catch (_) {}
+        applyView(null);
+        S.tab = "overview";
+        render();
+        break;
+      }
+      case "save":
+        await doSave();
+        break;
+      case "save-as":
+        await doSaveAs();
+        break;
+      case "install-slot":
+        await installToSlot();
+        break;
+      case "edit-item":
+        await openItemEditor(target.dataset.uid);
+        break;
+      case "apply-item":
+        try {
+          await applyItemEdits(target.dataset.uid);
+        } catch (err) {
+          handleError(err);
+        }
+        break;
+      case "duplicate-item":
+        await duplicateItem(target.dataset.uid);
+        break;
+      case "ask-delete-item":
+        await deleteItemConfirmed(target.dataset.uid);
+        break;
+      case "close-modal":
+        closeModal();
+        break;
+      case "confirm-yes":
+        resolveConfirm(true);
+        break;
+      case "confirm-no":
+        resolveConfirm(false);
+        break;
+      case "inv-reset":
+        S.inv = { q: "", group: "all", cat: "all" };
+        render();
+        break;
+      case "apply-skills":
+        await applySkills();
+        break;
+      case "save-preset":
+        await savePreset(false);
+        break;
+      case "export-preset":
+        await savePreset(true);
+        break;
+      case "import-preset":
+        await importPreset();
+        break;
+      case "apply-preset":
+        await applyPreset(target.dataset.path);
+        break;
+      case "delete-preset":
+        await deletePreset(target.dataset.path);
+        break;
+      case "refresh-presets":
+        await loadPresets();
+        render();
+        break;
+      case "il-select-visible": {
+        ilVisibleItems().forEach((i) => S.il.selected.add(i.uid));
+        const list = $("#il-items");
+        if (list) {
+          list.innerHTML = ilItemsHtml();
+        }
+        updateSelChip();
+        updatePreview();
+        break;
+      }
+      case "il-select-none":
+        S.il.selected.clear();
+        {
+          const list = $("#il-items");
+          if (list) list.innerHTML = ilItemsHtml();
+        }
+        updateSelChip();
+        updatePreview();
+        break;
+      case "il-copy":
+        await copyPreview();
+        break;
+      case "il-export":
+        await exportItemList();
+        break;
+      case "create-backup":
+        await createBackup(($("#backup-note") || {}).value || "");
+        break;
+      case "create-backup-quick": {
+        closeModal();
+        await createBackup("ручной бэкап");
+        break;
+      }
+      case "refresh-backups":
+        await loadBackups();
+        render();
+        break;
+      case "restore-backup":
+        await restoreBackup(target.dataset.path);
+        break;
+      case "delete-backup":
+        await deleteBackup(target.dataset.path);
+        break;
+      case "export-backup":
+        await exportBackup(target.dataset.path);
+        break;
+      case "pick-game-exe":
+        try {
+          const p = await invoke("pick_file", { kind: "exe" });
+          if (p) {
+            const merged = { ...S.settings, game_path: p };
+            const s = await invoke("update_settings", { settings: merged });
+            S.settings = s;
+            await reloadBoot();
+            S.slots = null;
+            S.coverCandidates = await invoke("cover_candidates_list").catch(() => []);
+            await loadCover();
+            ensureSlots(true);
+            toast("Папка игры обновлена", "ok", 2200);
+            render();
+          }
+        } catch (err) {
+          handleError(err);
+        }
+        break;
+      case "pick-backup-dir":
+        try {
+          const p = await invoke("pick_folder");
+          if (p) {
+            const s = await invoke("update_settings", { settings: { ...S.settings, backup_dir: p } });
+            S.settings = s;
+            await reloadBoot();
+            toast("Папка бэкапов обновлена", "ok", 2200);
+            render();
+          }
+        } catch (err) {
+          handleError(err);
+        }
+        break;
+      case "pick-cover":
+        try {
+          const p = await invoke("pick_file", { kind: "image" });
+          if (p) {
+            const s = await invoke("update_settings", { settings: { ...S.settings, cover_path: p, use_cover: true } });
+            S.settings = s;
+            await reloadBoot();
+            await loadCover();
+            toast("Фон обновлён", "ok", 2200);
+            render();
+          }
+        } catch (err) {
+          handleError(err);
+        }
+        break;
+      case "clear-setting": {
+        const key = target.dataset.key;
+        try {
+          const s = await invoke("update_settings", { settings: { ...S.settings, [key]: null } });
+          S.settings = s;
+          await reloadBoot();
+          if (key === "game_path") {
+            S.slots = null;
+            S.coverCandidates = await invoke("cover_candidates_list").catch(() => []);
+            await loadCover();
+            ensureSlots(true);
+          }
+          if (key === "cover_path") await loadCover();
+          toast("Сброшено", "ok", 1800);
+          render();
+        } catch (err) {
+          handleError(err);
+        }
+        break;
+      }
+      case "preview-cover":
+        await loadCover();
+        toast("Фон обновлён", "ok", 1800);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function onInput(e) {
+    const t = e.target;
+    if (t.id === "inv-q") {
+      S.inv.q = t.value;
+      refreshInvList();
+    } else if (t.id === "il-q") {
+      S.il.q = t.value;
+      const list = $("#il-items");
+      if (list) list.innerHTML = ilItemsHtml();
+    } else if (t.hasAttribute && t.hasAttribute("data-edit-key")) {
+      evaluateLimits();
+    } else if (t.hasAttribute && t.hasAttribute("data-skill-uid")) {
+      collectSkillInput(t);
+    }
+  }
+
+  function onChange(e) {
+    const t = e.target;
+    if (t.id === "inv-group") {
+      S.inv.group = t.value;
+      refreshInvList();
+    } else if (t.id === "inv-cat") {
+      S.inv.cat = t.value;
+      refreshInvList();
+    } else if (t.id === "il-cat") {
+      S.il.cat = t.value;
+      const list = $("#il-items");
+      if (list) list.innerHTML = ilItemsHtml();
+    } else if (t.hasAttribute && t.hasAttribute("data-il-item")) {
+      const uid = t.dataset.ilItem;
+      if (t.checked) S.il.selected.add(uid);
+      else S.il.selected.delete(uid);
+      updateSelChip();
+      updatePreview();
+    } else if (t.hasAttribute && t.hasAttribute("data-il-field")) {
+      const f = t.dataset.ilField;
+      if (t.checked) S.il.fields.add(f);
+      else S.il.fields.delete(f);
+      updatePreview();
+    } else if (t.name === "il-lang") {
+      onIlLanguageChange(t.value);
+    } else if (t.name === "il-format") {
+      onIlFormatChange(t.value);
+    } else if (t.hasAttribute && t.hasAttribute("data-setting")) {
+      saveSettingFromControl(t);
+    } else if (t.hasAttribute && t.hasAttribute("data-skill-uid")) {
+      collectSkillInput(t);
+    }
+  }
+
+  function onKeydown(e) {
+    if (e.key === "Escape") {
+      if (S.confirmResolve) resolveConfirm(false);
+      else if (S.modal) closeModal();
+    }
+    if (e.key === "Enter" && e.ctrlKey) {
+      // Ctrl+Enter в карточке предмета — применить
+      if (S.modal && S.modal.type === "item") {
+        const btn = $('[data-action="apply-item"]');
+        if (btn && !btn.disabled) btn.click();
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Header buttons
+  // ---------------------------------------------------------------------
+
+  document.addEventListener("click", onClick);
+  document.addEventListener("input", onInput);
+  document.addEventListener("change", onChange);
+  document.addEventListener("keydown", onKeydown);
+
+  window.addEventListener("DOMContentLoaded", () => {
+    const openBtn = $("#btn-open");
+    const saveBtn = $("#btn-save");
+    const saveAsBtn = $("#btn-save-as");
+    if (openBtn) openBtn.addEventListener("click", openSaveDialog);
+    if (saveBtn) saveBtn.addEventListener("click", doSave);
+    if (saveAsBtn) saveAsBtn.addEventListener("click", doSaveAs);
+    boot();
+  });
+})();
