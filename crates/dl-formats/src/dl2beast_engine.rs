@@ -152,6 +152,10 @@ impl Dl2Save {
             items,
             skills,
             can_add_item: false,
+            label: SaveLabel::default(),
+            label_embedded: false,
+            steam_id: None,
+            steam_name: None,
         }
     }
 

@@ -31,6 +31,7 @@
     view: null,
     tab: "overview",
     settings: null,
+    profiles: null,
     slots: null,
     slotsLoading: false,
     backups: [],
@@ -46,6 +47,7 @@
     modal: null,
     confirmResolve: null,
     coverCandidates: [],
+    profiles: null,
     busy: false,
   };
 
@@ -65,6 +67,64 @@
     if (n < 1024) return `${n} Б`;
     if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
     return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
+  }
+
+  function samePath(a, b) {
+    if (!a || !b) return false;
+    return String(a).toLowerCase().replace(/\//g, "\\") === String(b).toLowerCase().replace(/\//g, "\\");
+  }
+
+  function ownerHtml(s, withId = true) {
+    if (!s || !s.steam_id) return "";
+    const name = s.steam_name ? esc(s.steam_name) : `аккаунт ${esc(s.steam_id)}`;
+    const id = withId && s.steam_name ? ` <span class="muted">(${esc(s.steam_id)})</span>` : "";
+    return `<span class="owner-badge" title="Steam-аккаунт ${esc(s.steam_id)}">Steam: <b>${name}</b>${id}</span>`;
+  }
+
+  function tagsHtml(tags) {
+    const list = (tags || []).filter(Boolean);
+    if (!list.length) return "";
+    return `<span class="label-tags">` + list.map((t) => `<span class="tag label-tag">${esc(t)}</span>`).join("") + `</span>`;
+  }
+
+  function slotIcon(name) {
+    const m = /_(\d+)\.sav$/i.exec(String(name || ""));
+    const icons = ["①", "②", "③", "④", "⑤"];
+    return m ? icons[Number(m[1])] || "▤" : "▤";
+  }
+
+  function activeProfile() {
+    const p = S.profiles || { active: "", profiles: [] };
+    const list = p.profiles || [];
+    return list.find((x) => x.id === p.active) || list[0] || null;
+  }
+
+  function steamUrl(v) {
+    const s = String(v || "").trim();
+    if (!s) return "";
+    return /^\d+$/.test(s)
+      ? `https://steamcommunity.com/profiles/${s}`
+      : `https://steamcommunity.com/id/${encodeURIComponent(s)}`;
+  }
+
+  function authorUrl(authorId) {
+    const id = String(authorId || "");
+    if (id.startsWith("steam:")) return steamUrl(id.slice(6));
+    if (id.startsWith("github:")) {
+      const v = id.slice(7);
+      return v ? `https://github.com/${encodeURIComponent(v)}` : "";
+    }
+    return "";
+  }
+
+  function authorBadgeHtml(name, authorId) {
+    if (!name) return "";
+    const url = authorUrl(authorId);
+    const label = `Автор: ${esc(name)}`;
+    if (url) {
+      return `<a class="author-badge" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${esc(authorId || "")}">${label}</a>`;
+    }
+    return `<span class="author-badge" title="${esc(authorId || "")}">${label}</span>`;
   }
 
   function fmtDate(iso) {
@@ -112,6 +172,7 @@
       S.boot = b;
       S.game = b.game;
       S.settings = b.info.settings;
+      S.profiles = b.profiles || { active: "", profiles: [] };
       S.il.language = S.settings.export_language || "ru";
       S.il.format = S.settings.export_format || "lines";
     } catch (e) {
@@ -138,10 +199,17 @@
     try {
       S.boot = await invoke("bootstrap");
       S.settings = S.boot.info.settings;
+      S.profiles = S.boot.profiles || S.profiles;
       renderHeader();
     } catch (e) {
       handleError(e);
     }
+  }
+
+  function setProfilesState(res) {
+    S.profiles = res || { active: "", profiles: [] };
+    if (S.boot) S.boot.profiles = S.profiles;
+    renderHeader();
   }
 
   async function loadCover() {
@@ -204,6 +272,20 @@
       } else {
         chip.className = "chip warn";
         chip.textContent = "Игра не найдена";
+      }
+    }
+    const ap = activeProfile();
+    const profileChip = $("#profile-chip");
+    if (profileChip) {
+      profileChip.textContent = ap ? ap.name || "без имени" : "—";
+      const btn = $("#btn-profile");
+      if (btn) {
+        const parts = [];
+        if (ap && ap.steam_id) parts.push(`Steam: ${ap.steam_id}`);
+        if (ap && ap.github) parts.push(`GitHub: ${ap.github}`);
+        btn.title = ap
+          ? `Профиль автора меток: ${ap.name}${parts.length ? " · " + parts.join(" · ") : ""}`
+          : "Профиль автора меток";
       }
     }
     const controls = !v || readOnly() || S.busy;
@@ -443,6 +525,9 @@
     const v = S.view;
     const it = v.items.length;
     const editableItems = v.items.filter((i) => i.editable && i.editable.length).length;
+    const lbl = v.label || { name: "", tags: [] };
+    const hasLabel = !!(lbl.name || (lbl.tags && lbl.tags.length));
+    const owner = ownerHtml(v, true);
     const statusChip =
       v.version_status === "supported"
         ? `<span class="chip ok">Поддерживается</span>`
@@ -453,7 +538,8 @@
       <div class="page-head">
         <div>
           <h1 class="page-title">Обзор сейва</h1>
-          <div class="page-sub">${esc(v.file_name)} · ${esc(v.path)}</div>
+          <div class="page-sub">${lbl.name ? `<b>${esc(lbl.name)}</b> · ` : ""}${esc(v.file_name)}${v.steam_id ? ` · ${owner}` : ""} · ${esc(v.path)}</div>
+          ${lbl.tags && lbl.tags.length ? `<div class="slot-tags" style="margin-top:6px">${tagsHtml(lbl.tags)}</div>` : ""}
         </div>
         <div class="page-actions">
           <button class="btn" data-action="create-backup-quick" ${readOnly() ? "disabled" : ""}>Создать бэкап</button>
@@ -493,7 +579,28 @@
         v.warnings.map((w) => `<div class="note warn">${esc(w)}</div>`).join("") +
         `</div></div>`;
     }
+    const storageBadge = hasLabel
+      ? (v.label_embedded
+          ? `<span class="tag embedded">вшито в gzip-заголовок файла</span>`
+          : `<span class="tag local">только локально</span>`)
+      : `<span class="muted">метка не задана</span>`;
     html += `
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Метка и владелец сейва</h3>
+            <p class="card-desc">Своё название и теги для этого сохранения. Метка хранится локально; её можно вшить в gzip-заголовок файла, не изменяя данные сейва.</p>
+          </div>
+          <button class="btn small" data-action="edit-label" data-path="${esc(v.path)}" data-scope="view">Изменить метку</button>
+        </div>
+        <div class="label-box">
+          <div class="label-row"><span class="muted">Название:</span> <b>${lbl.name ? esc(lbl.name) : "—"}</b></div>
+          <div class="label-row"><span class="muted">Теги:</span> ${lbl.tags && lbl.tags.length ? tagsHtml(lbl.tags) : `<span class="muted">—</span>`}</div>
+          <div class="label-row"><span class="muted">Автор метки:</span> ${lbl.author ? authorBadgeHtml(lbl.author, lbl.author_id) : `<span class="muted">—</span>`}</div>
+          <div class="label-row"><span class="muted">Игрок Steam:</span> ${v.steam_id ? owner : `<span class="muted">не определён (файл не из Steam userdata)</span>`}</div>
+          <div class="label-row"><span class="muted">Хранение метки:</span> ${storageBadge}</div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-head">
           <div>
@@ -550,7 +657,7 @@
           <div class="card-head">
             <div>
               <h3 class="card-title"><span class="dot"></span>Найденные сохранения</h3>
-              <p class="card-desc">Слоты из Steam, «Документов» и вашей папки. Файлы проверяются на формат ${esc(gameTitle())}.</p>
+              <p class="card-desc">Слоты из Steam, «Документов» и вашей папки. Файлы проверяются на формат ${esc(gameTitle())}. У Steam-сейвов показан ник игрока и аккаунт: одинаковые имена файлов у разных аккаунтов — это разные сохранения.</p>
             </div>
             <div class="flex">
               <span class="chip accent no-dot">${esc(profile().supported_version)}</span>
@@ -576,18 +683,30 @@
     return (
       `<div class="slot-list">` +
       S.slots
-        .map(
-          (s) => `<div class="slot">
-        <div class="slot-ico">${s.file_name.includes("save_coop_1") || s.file_name.includes("_1.") ? "①" : "▤"}</div>
+        .map((s) => {
+          const hasLabel = !!(s.label_name || (s.label_tags && s.label_tags.length));
+          const labelName = s.label_name
+            ? `<span class="slot-label-name">${esc(s.label_name)}</span> <span class="slot-file-name">${esc(s.file_name)}</span>`
+            : `<span class="slot-file-name">${esc(s.file_name)}</span>`;
+          const badge = hasLabel
+            ? `<span class="tag ${s.label_embedded ? "embedded" : "local"}">${s.label_embedded ? "вшито в сейв" : "локально"}</span>`
+            : "";
+          const owner = ownerHtml(s, true);
+          const where = s.steam_id ? "Steam" : s.source;
+          const meta = `${where} · ${fmtSize(s.size)} · изменён ${esc(s.modified)}`;
+          return `<div class="slot">
+        <div class="slot-ico">${slotIcon(s.file_name)}</div>
         <div class="slot-main">
-          <div class="slot-name">${esc(s.file_name)}</div>
-          <div class="slot-meta" title="${esc(s.path)}">${esc(s.source)} · ${fmtSize(s.size)} · изменён ${esc(s.modified)} · ${esc(s.path)}</div>
+          <div class="slot-name">${labelName} ${owner} ${s.label_author ? authorBadgeHtml(s.label_author, s.label_author_id) : ""} ${badge}</div>
+          ${s.label_tags && s.label_tags.length ? `<div class="slot-tags">${tagsHtml(s.label_tags)}</div>` : ""}
+          <div class="slot-meta" title="${esc(s.path)}">${esc(meta)} · ${esc(s.path)}</div>
         </div>
         <div class="slot-actions">
+          <button class="btn small ghost" data-action="edit-label" data-path="${esc(s.path)}" data-scope="slot">Метка</button>
           <button class="btn primary small" data-action="open-slot" data-path="${esc(s.path)}">Открыть</button>
         </div>
-      </div>`
-        )
+      </div>`;
+        })
         .join("") +
       `</div>`
     );
@@ -597,14 +716,18 @@
     if (!saveOpen()) return `<div class="empty">Сначала откройте сейв.</div>`;
     if (S.slots === null) return `<div class="empty">Ищу слоты…</div>`;
     const v = S.view;
-    const norm = (p) => (p || "").toLowerCase().replace(/\//g, "\\");
-    const others = (S.slots || []).filter((s) => norm(s.path) !== norm(v.path));
+    const others = (S.slots || []).filter((s) => !samePath(s.path, v.path));
     if (!others.length) return `<div class="empty">Других слотов не найдено — можно воспользоваться «Сохранить как…».</div>`;
+    const slotOpt = (s) => {
+      const who = s.steam_id ? `Steam: ${s.steam_name || "аккаунт " + s.steam_id}${s.steam_name ? " (" + s.steam_id + ")" : ""}` : s.source;
+      const lbl = s.label_name ? `[${s.label_name}] ` : "";
+      return `${who} · ${lbl}${s.file_name} · ${s.modified} · ${fmtSize(s.size)}`;
+    };
     return (
       `<div class="flex" style="margin-bottom:10px">
         <span class="muted" style="font-size:12.5px">Слот назначения:</span>
         <select class="input" id="install-select" style="max-width:520px;flex:1 1 320px">
-          ${others.map((s) => `<option value="${esc(s.path)}">${esc(s.file_name)} — ${esc(s.source)} · ${esc(s.modified)} · ${fmtSize(s.size)}</option>`).join("")}
+          ${others.map((s) => `<option value="${esc(s.path)}">${esc(slotOpt(s))}</option>`).join("")}
         </select>
         <button class="btn" data-action="install-slot" ${readOnly() ? "disabled" : ""}>Установить в слот</button>
       </div>
@@ -930,16 +1053,44 @@
       groups.get(s.group_label).push(s);
     }
     let body = "";
+    if (S.game === "dl1") {
+      const base = skills.filter((s) => !/^(AutoSkill_LegendLevel|LegendSkill_)/.test(s.name));
+      const learned = base.filter((s) => s.points > 0).length;
+      const thresholds = skills
+        .map((s) => {
+          const m = /^AutoSkill_LegendLevel(\d+)$/.exec(s.name);
+          return m && s.points > 0 ? Number(m[1]) : 0;
+        })
+        .filter((n) => n > 0);
+      const legendMax = thresholds.length ? Math.max(...thresholds) : 0;
+      const legendCount = skills.filter((s) => /^LegendSkill_/.test(s.name) && s.points > 0).length;
+      body += `<div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Уровень и легенда</h3>
+            <p class="card-desc">DL1 хранит уровни отдельных навыков (1 — обычный навык изучен) и пороги легенды 25…250. Точный уровень легенды между порогами в сейве не хранится.</p>
+          </div>
+        </div>
+        <div class="skill-summary">
+          <div class="skill-stat"><div class="skill-stat-value">${learned} / ${base.length}</div><div class="skill-stat-label">Навыков изучено</div></div>
+          <div class="skill-stat"><div class="skill-stat-value">${legendMax ? `${legendMax} / 250` : "—"}</div><div class="skill-stat-label">Достигнутый порог легенды</div></div>
+          <div class="skill-stat"><div class="skill-stat-value">${legendCount} / 10</div><div class="skill-stat-label">Легендарных навыков прокачано</div></div>
+        </div>
+      </div>`;
+    }
     for (const [label, arr] of groups) {
       body += `<div class="card"><div class="card-head"><h3 class="card-title"><span class="dot"></span>${esc(label)}</h3><span class="group-count">${arr.length} шт.</span></div>`;
       body += arr
         .map(
           (s) => `<div class="skill-row">
-            <div style="min-width:0"><div class="skill-name">${esc(s.display_name)}</div><div class="skill-id">${esc(s.name)}</div></div>
+            <div style="min-width:0">
+              <div class="skill-name" title="${esc(s.name)}">${esc(s.display_name)}</div>
+              ${S.game === "dl1" ? "" : s.display_name !== s.name ? `<div class="skill-id">${esc(s.name)}</div>` : ""}
+            </div>
             ${
               s.editable && !readOnly()
                 ? `<input class="input sm" type="number" min="0" max="65535" step="1" data-skill-uid="${esc(s.uid)}" data-original="${s.points}" value="${s.points}" />
-                   <span class="muted" style="font-size:12px">очков (u16)</span>`
+                   <span class="muted" style="font-size:12px">${S.game === "dl1" ? "уровень" : "очков (u16)"}</span>`
                 : `<div class="num">${s.points}</div><span class="muted" style="font-size:12px">только просмотр</span>`
             }
           </div>`
@@ -949,7 +1100,7 @@
     }
     const note =
       S.game === "dl1"
-        ? `<div class="note warn">Навыки DL1 в этой версии доступны только для просмотра: их структура в сейве отличается от DL2/Beast. Item List и остальные разделы работают как обычно.</div>`
+        ? `<div class="note info">Уровень навыка DL1 — целое число 0…65535: 1 у обычного изученного навыка, у легендарных навыков — уровень прокачки. После «Применить изменения» сохраните сейв, чтобы записать значения в файл.</div>`
         : `<div class="note info">Очки навыков меняются в пределах u16 (0–65535). После применения изменения попадут в память редактора — сохраните сейв, чтобы записать их.</div>`;
     const dirtyCount = skillDirty.size;
     return `
@@ -982,12 +1133,12 @@
     const edits = [];
     for (const [uid, val] of skillDirty) {
       if (!/^\d+$/.test(val)) {
-        handleError("Очки навыка должны быть целым неотрицательным числом");
+        handleError("Значение навыка должно быть целым неотрицательным числом");
         return;
       }
       const n = Number(val);
       if (n < 0 || n > 65535) {
-        handleError("Очки навыка должны быть в диапазоне 0…65535");
+        handleError("Значение навыка должно быть в диапазоне 0…65535");
         return;
       }
       edits.push({ uid, points: n });
@@ -1706,6 +1857,255 @@
     if (r) r(v);
   }
 
+  function openLabelModal(path, scope) {
+    let cur = { name: "", tags: [] };
+    let embedded = false;
+    if (scope === "view" && S.view && samePath(S.view.path, path)) {
+      cur = S.view.label || cur;
+      embedded = !!S.view.label_embedded;
+    } else {
+      const s = (S.slots || []).find((x) => samePath(x.path, path));
+      if (s) {
+        cur = { name: s.label_name || "", tags: s.label_tags || [] };
+        embedded = !!s.label_embedded;
+      }
+    }
+    const file = String(path).split(/[\\/]/).pop();
+    const ap = activeProfile();
+    const authorLine = ap
+      ? `<b>${esc(ap.name || "без имени")}</b>${ap.steam_id ? ` · Steam ID: <span class="mono">${esc(ap.steam_id)}</span>` : ""}${ap.github ? ` · GitHub: <b>${esc(ap.github)}</b>` : ""}`
+      : `<span class="muted">профиль не создан</span>`;
+    S.modal = { kind: "label", path, scope };
+    openModal(
+      `<div class="modal-head"><h3 class="modal-title">Название и теги сейва</h3><button class="x-btn" data-action="close-modal">×</button></div>
+       <div class="modal-body">
+         <div class="note">Файл: <span class="mono">${esc(file)}</span>. Метка хранится локально в редакторе. «Вшить метку в файл» сразу запишет её в gzip-заголовок (FEXTRA): данные сейва не меняются, перед записью создаётся бэкап. Если галочку не ставить, метка останется локальной и попадёт в заголовок при следующем сохранении сейва.</div>
+         <div class="field" style="margin-top:14px">
+           <label class="field-label" for="label-name-input">Название</label>
+           <input id="label-name-input" class="input" maxlength="80" placeholder="Например: основной сейв, перед финалом" value="${esc(cur.name || "")}" />
+           <div class="field-hint">До 80 символов. Показывается в списке слотов вместо имени файла.</div>
+         </div>
+         <div class="field" style="margin-top:12px">
+           <label class="field-label" for="label-tags-input">Теги</label>
+           <input id="label-tags-input" class="input" placeholder="через запятую: основной, оружие, тест" value="${esc((cur.tags || []).join(", "))}" />
+           <div class="field-hint">До 16 тегов, каждый до 32 символов. Можно через запятую.</div>
+         </div>
+         <div class="field" style="margin-top:12px">
+           <label class="field-label">Автор метки (вшивается в файл)</label>
+           <div class="readonly-box">${authorLine} <button class="btn small ghost" data-action="open-profiles" style="margin-left:6px">Сменить профиль</button></div>
+           <div class="field-hint">Берётся из активного профиля. При сохранении метки автором станет этот профиль — его имя и Steam/GitHub увидят другие пользователи редактора.</div>
+         </div>
+         <label class="check-line" style="margin-top:14px">
+           <input type="checkbox" id="label-embed-input" ${embedded ? "checked" : ""} />
+           <span><b>Вшить метку в файл сейва</b><br/><span class="muted">Gzip-заголовок (FEXTRA); сжатые данные сейва остаются байт-в-байт.</span></span>
+         </label>
+       </div>
+       <div class="modal-foot">
+         <button class="btn" data-action="close-modal">Отмена</button>
+         <button class="btn primary" data-action="save-label">Сохранить</button>
+       </div>`
+    );
+    const input = $("#label-name-input");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  async function saveLabelFromModal() {
+    const m = S.modal;
+    if (!m || m.kind !== "label") return;
+    const nameEl = $("#label-name-input");
+    const tagsEl = $("#label-tags-input");
+    const embedEl = $("#label-embed-input");
+    const name = nameEl ? nameEl.value.trim() : "";
+    const tags = tagsEl
+      ? tagsEl.value
+          .split(/[,;]/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [];
+    const embed = !!(embedEl && embedEl.checked);
+    setBusy(true);
+    try {
+      const res = await invoke("set_save_label", { path: m.path, label: { name, tags }, embed });
+      closeModal();
+      if (res.view) {
+        applyView(res.view);
+      } else if (S.view && samePath(S.view.path, m.path)) {
+        S.view.label = res.label;
+        S.view.label_embedded = res.embedded;
+      }
+      await loadBackups();
+      await ensureSlots(true);
+      toast(res.message, "ok", 4800);
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Local profiles (author of labels)
+  // ---------------------------------------------------------------------
+
+  function openProfileModal(editId) {
+    const state = S.profiles || { active: "", profiles: [] };
+    const list = state.profiles || [];
+    const editing = list.find((p) => p.id === editId) || null;
+    const rows = list
+      .map((p) => {
+        const isActive = p.id === state.active;
+        const links = [
+          p.steam_id ? `<a class="profile-link" href="${esc(steamUrl(p.steam_id))}" target="_blank" rel="noopener noreferrer">Steam</a>` : "",
+          p.github ? `<a class="profile-link" href="https://github.com/${encodeURIComponent(p.github)}" target="_blank" rel="noopener noreferrer">GitHub: ${esc(p.github)}</a>` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        return `<div class="profile-row ${isActive ? "active" : ""}">
+          <div class="profile-row-main">
+            <div class="profile-row-name">${esc(p.name)} ${isActive ? `<span class="tag embedded">активный</span>` : ""}</div>
+            <div class="profile-row-meta">${p.steam_id ? `Steam: ${esc(p.steam_id)}` : "Steam не указан"}${p.github ? ` · GitHub: ${esc(p.github)}` : ""}</div>
+            ${links ? `<div class="profile-row-links">${links}</div>` : ""}
+          </div>
+          <div class="profile-row-actions">
+            ${!isActive ? `<button class="btn small" data-action="profile-select" data-id="${esc(p.id)}">Выбрать</button>` : ""}
+            <button class="btn small" data-action="profile-edit" data-id="${esc(p.id)}">Изменить</button>
+            ${list.length > 1 ? `<button class="btn small ghost" data-action="profile-delete" data-id="${esc(p.id)}">Удалить</button>` : ""}
+          </div>
+        </div>`;
+      })
+      .join("");
+    S.modal = { kind: "profiles", editId: editing ? editing.id : "" };
+    openModal(
+      `<div class="modal-head"><h3 class="modal-title">Профили автора меток</h3><button class="x-btn" data-action="close-modal">×</button></div>
+       <div class="modal-body">
+         <div class="note">Профили локальные и нужны, чтобы подписывать метки сейвов своим именем. Это не аккаунты и не вход через сервисы: имя, Steam и GitHub просто сохраняются в профиле и вшиваются в метку. Один профиль действует во всех трёх редакторах.</div>
+         <div class="profile-list" style="margin-top:14px">${rows || `<div class="empty">Профилей пока нет — создайте первый.</div>`}</div>
+         <div class="profile-form">
+           <div class="profile-form-title">${editing ? `Изменить профиль «${esc(editing.name)}»` : "Новый профиль"}</div>
+           <div class="field" style="margin-top:10px">
+             <label class="field-label" for="profile-name-input">Имя (вшивается как автор метки)</label>
+             <input id="profile-name-input" class="input" maxlength="60" placeholder="Например: Skeltx" value="${esc(editing ? editing.name : "")}" />
+           </div>
+           <div class="field" style="margin-top:10px">
+             <label class="field-label" for="profile-steam-input">Steam (необязательно)</label>
+             <input id="profile-steam-input" class="input" maxlength="120" placeholder="SteamID64, ID аккаунта или ссылка steamcommunity.com/…" value="${esc(editing ? editing.steam_id : "")}" />
+             <div class="field-hint">Автоматически определяется локальный Steam-аккаунт. Ссылка на профиль заработает после сохранения.</div>
+           </div>
+           <div class="field" style="margin-top:10px">
+             <label class="field-label" for="profile-github-input">GitHub (необязательно)</label>
+             <input id="profile-github-input" class="input" maxlength="80" placeholder="Ник на GitHub, например Skeltx" value="${esc(editing ? editing.github : "")}" />
+             <div class="field-hint">Логин или ссылка https://github.com/… — будет ссылкой на профиль.</div>
+           </div>
+           <div class="profile-form-actions">
+             <button class="btn small" data-action="profile-detect" title="Подставить локальный Steam-аккаунт">Заполнить из Steam</button>
+             ${editing ? `<button class="btn small" data-action="profile-new">Новый профиль</button>` : ""}
+             <button class="btn primary small" data-action="profile-save">${editing ? "Сохранить профиль" : "Создать профиль"}</button>
+           </div>
+         </div>
+       </div>
+       <div class="modal-foot">
+         <button class="btn" data-action="close-modal">Закрыть</button>
+       </div>`
+    );
+    const input = $("#profile-name-input");
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  async function saveProfileFromModal() {
+    const m = S.modal;
+    if (!m || m.kind !== "profiles") return;
+    const id = m.editId || "";
+    const name = (($("#profile-name-input") || {}).value || "").trim();
+    const steam_id = (($("#profile-steam-input") || {}).value || "").trim();
+    const github = (($("#profile-github-input") || {}).value || "").trim();
+    if (!name) {
+      toast("Укажите имя профиля", "warn", 2600);
+      const el = $("#profile-name-input");
+      if (el) el.focus();
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await invoke("save_profile", { profile: { id, name, steam_id, github } });
+      setProfilesState(res);
+      const ap = activeProfile();
+      openProfileModal("");
+      render();
+      toast(`Профиль сохранён. Активный: ${ap ? ap.name : "—"}`, "ok", 2800);
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function selectProfile(id) {
+    setBusy(true);
+    try {
+      const res = await invoke("set_active_profile", { id });
+      setProfilesState(res);
+      const ap = activeProfile();
+      openProfileModal("");
+      render();
+      toast(`Активный профиль: ${ap ? ap.name : "—"}`, "ok", 2600);
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteProfile(id) {
+    const p = ((S.profiles || {}).profiles || []).find((x) => x.id === id);
+    const ok = await confirmDialog({
+      title: "Удалить профиль?",
+      text: `Профиль «${p ? p.name : id}» будет удалён. Метки, уже вшитые в сейвы, останутся с именем автора.`,
+      confirmLabel: "Удалить",
+      danger: true,
+    });
+    if (!ok) {
+      openProfileModal("");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await invoke("delete_profile", { id });
+      setProfilesState(res);
+      openProfileModal("");
+      render();
+      toast("Профиль удалён", "ok", 2400);
+    } catch (e) {
+      handleError(e);
+      openProfileModal("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function detectSteamIntoForm() {
+    try {
+      const res = await invoke("detect_steam_profile");
+      if (!res || !res.steam_id) {
+        toast("Локальный Steam-аккаунт не найден", "warn", 3200);
+        return;
+      }
+      const sid = $("#profile-steam-input");
+      const nm = $("#profile-name-input");
+      if (sid) sid.value = res.steam_id || "";
+      if (nm && !nm.value.trim() && res.name) nm.value = res.name;
+      toast(`Steam: ${res.name || "аккаунт"} (${res.steam_id})`, "ok", 2600);
+    } catch (e) {
+      handleError(e);
+    }
+  }
+
   // ---------------------------------------------------------------------
   // Save actions
   // ---------------------------------------------------------------------
@@ -1799,6 +2199,33 @@
         break;
       case "open-slot":
         await openSavePath(target.dataset.path);
+        break;
+      case "edit-label":
+        openLabelModal(target.dataset.path, target.dataset.scope);
+        break;
+      case "save-label":
+        await saveLabelFromModal();
+        break;
+      case "open-profiles":
+        openProfileModal("");
+        break;
+      case "profile-edit":
+        openProfileModal(target.dataset.id);
+        break;
+      case "profile-new":
+        openProfileModal("");
+        break;
+      case "profile-select":
+        await selectProfile(target.dataset.id);
+        break;
+      case "profile-delete":
+        await deleteProfile(target.dataset.id);
+        break;
+      case "profile-detect":
+        await detectSteamIntoForm();
+        break;
+      case "profile-save":
+        await saveProfileFromModal();
         break;
       case "refresh-slots":
         S.slots = null;
@@ -2082,6 +2509,8 @@
     const openBtn = $("#btn-open");
     const saveBtn = $("#btn-save");
     const saveAsBtn = $("#btn-save-as");
+    const profileBtn = $("#btn-profile");
+    if (profileBtn) profileBtn.addEventListener("click", () => openProfileModal(""));
     if (openBtn) openBtn.addEventListener("click", openSaveDialog);
     if (saveBtn) saveBtn.addEventListener("click", doSave);
     if (saveAsBtn) saveAsBtn.addEventListener("click", doSaveAs);

@@ -1,5 +1,7 @@
 //! Shared, UI-agnostic types for the three Dying Light family save editors.
 
+pub mod gzip_meta;
+
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -166,6 +168,205 @@ pub struct SkillView {
     pub editable: bool,
 }
 
+/// User-defined name and tags for a save. Stored locally by path and
+/// optionally embedded into the save's gzip header (FEXTRA). `author` and
+/// `author_id` record which profile created the label (and travel with it in
+/// the embedded copy).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SaveLabel {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub author_id: String,
+}
+
+impl SaveLabel {
+    pub fn normalized(&self) -> Self {
+        let name: String = self.name.trim().chars().take(80).collect();
+        let mut tags: Vec<String> = Vec::new();
+        for raw in &self.tags {
+            for part in raw.split([',', ';', '\n']) {
+                let t = part.trim().trim_start_matches('#').trim();
+                if t.is_empty() {
+                    continue;
+                }
+                let t: String = t.chars().take(32).collect();
+                if !tags.iter().any(|x| x.to_lowercase() == t.to_lowercase()) {
+                    if tags.len() >= 16 {
+                        break;
+                    }
+                    tags.push(t);
+                }
+            }
+        }
+        let has_content = !name.is_empty() || !tags.is_empty();
+        let author = if has_content { self.author.trim().chars().take(80).collect() } else { String::new() };
+        let author_id = if has_content { self.author_id.trim().chars().take(120).collect() } else { String::new() };
+        Self { name, tags, author, author_id }
+    }
+
+    /// True if the label carries a name or tags (author alone does not count).
+    pub fn has_content(&self) -> bool {
+        !self.name.trim().is_empty() || !self.tags.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.has_content() && self.author.trim().is_empty() && self.author_id.trim().is_empty()
+    }
+}
+
+pub const STEAMID64_BASE: u64 = 76561197960265728;
+
+/// Local editor profile. Purely declarative: it identifies who is editing
+/// saves and signs labels authored from this editor. No accounts or network
+/// verification are involved.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// SteamID64, 32-bit account ID or custom Steam vanity name (optional).
+    #[serde(default)]
+    pub steam_id: String,
+    /// GitHub username (optional).
+    #[serde(default)]
+    pub github: String,
+}
+
+impl UserProfile {
+    pub fn normalized(&self) -> Self {
+        let id: String = self.id.trim().chars().take(48).collect();
+        let name: String = self.name.trim().chars().take(60).collect();
+        let mut steam = self.steam_id.trim().to_string();
+        for prefix in [
+            "https://steamcommunity.com/profiles/",
+            "http://steamcommunity.com/profiles/",
+            "steamcommunity.com/profiles/",
+        ] {
+            if let Some(rest) = steam.strip_prefix(prefix) {
+                steam = rest.to_string();
+                break;
+            }
+        }
+        for prefix in [
+            "https://steamcommunity.com/id/",
+            "http://steamcommunity.com/id/",
+            "steamcommunity.com/id/",
+        ] {
+            if let Some(rest) = steam.strip_prefix(prefix) {
+                steam = rest.to_string();
+                break;
+            }
+        }
+        steam = steam.split(['/', '?', '#']).next().unwrap_or("").trim().to_string();
+        if steam.chars().all(|c| c.is_ascii_digit()) && !steam.is_empty() {
+            if let Ok(account) = steam.parse::<u64>() {
+                if account < STEAMID64_BASE {
+                    steam = (account + STEAMID64_BASE).to_string();
+                }
+            }
+        }
+        let steam: String = steam.chars().take(64).collect();
+        let mut github = self.github.trim().to_string();
+        for prefix in ["https://github.com/", "http://github.com/", "github.com/"] {
+            if let Some(rest) = github.strip_prefix(prefix) {
+                github = rest.to_string();
+                break;
+            }
+        }
+        github = github.trim_start_matches('@').split(['/', '?', '#']).next().unwrap_or("").trim().to_string();
+        let github: String = github.chars().take(39).collect();
+        Self { id, name, steam_id: steam, github }
+    }
+
+    /// Portable identity string embedded with labels (`steam:<id>` or
+    /// `github:<user>`), preferring Steam when present.
+    pub fn author_id(&self) -> String {
+        let p = self.normalized();
+        if !p.steam_id.is_empty() {
+            format!("steam:{}", p.steam_id)
+        } else if !p.github.is_empty() {
+            format!("github:{}", p.github)
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn steam_url(&self) -> Option<String> {
+        let p = self.normalized();
+        if p.steam_id.is_empty() {
+            return None;
+        }
+        if p.steam_id.chars().all(|c| c.is_ascii_digit()) {
+            Some(format!("https://steamcommunity.com/profiles/{}", p.steam_id))
+        } else {
+            Some(format!("https://steamcommunity.com/id/{}", p.steam_id))
+        }
+    }
+
+    pub fn github_url(&self) -> Option<String> {
+        let p = self.normalized();
+        if p.github.is_empty() {
+            None
+        } else {
+            Some(format!("https://github.com/{}", p.github))
+        }
+    }
+}
+
+/// Local profile store (shared by the three editors via
+/// `%LOCALAPPDATA%\\DLFamilyEditors\\profiles.json`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ProfilesFile {
+    #[serde(default)]
+    pub active: String,
+    #[serde(default)]
+    pub profiles: Vec<UserProfile>,
+}
+
+impl ProfilesFile {
+    pub fn active_profile(&self) -> Option<&UserProfile> {
+        self.profiles
+            .iter()
+            .find(|p| p.id == self.active)
+            .or_else(|| self.profiles.first())
+    }
+
+    pub fn ensure_valid(&mut self) -> bool {
+        let valid = self.profiles.iter().any(|p| p.id == self.active);
+        if !valid {
+            if let Some(first) = self.profiles.first() {
+                self.active = first.id.clone();
+                return true;
+            }
+            if !self.active.is_empty() {
+                self.active.clear();
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub fn load_profiles(path: &Path) -> ProfilesFile {
+    let mut data = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<ProfilesFile>(&s).ok())
+        .unwrap_or_default();
+    data.ensure_valid();
+    data
+}
+
+pub fn save_profiles(path: &Path, data: &ProfilesFile) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
+    write_file_atomic(path, json.as_bytes())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SaveView {
     pub game: GameId,
@@ -181,6 +382,14 @@ pub struct SaveView {
     pub items: Vec<ItemView>,
     pub skills: Vec<SkillView>,
     pub can_add_item: bool,
+    #[serde(default)]
+    pub label: SaveLabel,
+    #[serde(default)]
+    pub label_embedded: bool,
+    #[serde(default)]
+    pub steam_id: Option<String>,
+    #[serde(default)]
+    pub steam_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -636,6 +845,27 @@ pub fn prune_backups(backups_dir: &Path, keep: usize) -> usize {
         }
     }
     removed
+}
+
+/// Stable key for local labels: canonical path with normalized separators and
+/// lowercase on Windows-like paths.
+pub fn label_key(path: &Path) -> String {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = resolved.to_string_lossy().replace('/', "\\");
+    let s = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+    s.to_lowercase()
+}
+
+pub fn load_labels(path: &Path) -> BTreeMap<String, SaveLabel> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<BTreeMap<String, SaveLabel>>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_labels(path: &Path, labels: &BTreeMap<String, SaveLabel>) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(labels).map_err(|e| e.to_string())?;
+    write_file_atomic(path, json.as_bytes())
 }
 
 pub fn load_settings(path: &Path) -> Settings {

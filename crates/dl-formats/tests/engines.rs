@@ -41,6 +41,12 @@ fn dl1_edit_roundtrip() {
     let new_q = (orig_q.parse::<i64>().unwrap_or(1) + 3).to_string();
     save.apply_item_edits(&[FieldEdit { uid: first.uid.clone(), key: "quantity".into(), value: new_q.clone() }]).unwrap();
 
+    let skill = view.skills.iter().find(|s| s.editable).expect("dl1 editable skill");
+    assert!(view.skills.iter().any(|s| s.points > 0), "dl1 skill levels must be read from unknown001");
+    assert!(view.skills.iter().any(|s| s.group_label == "Легенда" && s.name.starts_with("LegendSkill_")), "legend skills must be grouped");
+    let new_points = if skill.points > 5 { skill.points - 2 } else { skill.points + 2 };
+    save.apply_skill_edits(&[SkillEdit { uid: skill.uid.clone(), points: new_points }]).expect("dl1 skill edit");
+
     let bytes = save.to_save_bytes().expect("dl1 repack");
     assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
     fs::write(&path, &bytes).unwrap();
@@ -52,6 +58,8 @@ fn dl1_edit_roundtrip() {
     let it2 = v2.items.iter().find(|i| i.uid == first.uid).expect("same item index after round-trip");
     let q2 = it2.editable.iter().find(|f| f.key == "quantity").unwrap();
     assert_eq!(q2.value, new_q, "quantity edit must survive round-trip");
+    let s2 = v2.skills.iter().find(|s| s.uid == skill.uid).expect("same skill after round-trip");
+    assert_eq!(s2.points, new_points, "skill edit must survive round-trip");
     let _ = fs::remove_file(&path);
 }
 

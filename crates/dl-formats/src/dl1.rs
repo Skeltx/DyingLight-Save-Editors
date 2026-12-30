@@ -177,13 +177,18 @@ impl Dl1Save {
                 if name.is_empty() {
                     continue;
                 }
+                let (group_label, display_name) = dl1_skill_info(&name);
                 skills.push(SkillView {
                     uid: format!("skill:{i}"),
-                    display_name: prettify_identifier(&name),
+                    display_name,
                     name,
-                    points: s.get("unknown").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
-                    group_label: "Навыки".into(),
-                    editable: false,
+                    points: s
+                        .get("unknown")
+                        .and_then(|u| u.get("unknown001"))
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0) as u32,
+                    group_label: group_label.into(),
+                    editable: true,
                 });
             }
         }
@@ -204,6 +209,10 @@ impl Dl1Save {
             items,
             skills,
             can_add_item: true,
+            label: SaveLabel::default(),
+            label_embedded: false,
+            steam_id: None,
+            steam_name: None,
         }
     }
 
@@ -278,6 +287,60 @@ impl Dl1Save {
         Ok(())
     }
 
+    pub fn apply_skill_edits(&mut self, edits: &[SkillEdit]) -> Result<(), String> {
+        // Validate everything first so a bad edit doesn't leave partial changes.
+        let mut prepared: Vec<(usize, u32, String)> = Vec::new();
+        for e in edits {
+            let idx_s = e.uid.strip_prefix("skill:").ok_or_else(|| "Некорректный uid навыка".to_string())?;
+            let idx: usize = idx_s.parse().map_err(|_| "Некорректный индекс навыка".to_string())?;
+            if e.points > u16::MAX as u32 {
+                return Err("Уровень навыка должен быть в диапазоне 0…65535".into());
+            }
+            let name = self
+                .json
+                .pointer("/player/skills")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.get(idx))
+                .and_then(|s| s.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if name.is_empty() {
+                return Err("Навык не найден".into());
+            }
+            prepared.push((idx, e.points, name));
+        }
+        for (idx, points, name) in prepared {
+            {
+                let arr = self
+                    .json
+                    .pointer_mut("/player/skills")
+                    .and_then(|v| v.as_array_mut())
+                    .ok_or_else(|| "Навыки не найдены".to_string())?;
+                let skill = arr.get_mut(idx).and_then(|v| v.as_object_mut()).ok_or_else(|| "Навык не найден".to_string())?;
+                let unknown = skill
+                    .entry("unknown")
+                    .or_insert_with(|| json!({ "unknown001": 0, "unknown002": 0, "unknown003": 0 }));
+                let unknown = unknown.as_object_mut().ok_or_else(|| "Неизвестная структура навыка".to_string())?;
+                unknown.insert("unknown001".into(), json!(points));
+            }
+            // Most DL1 skills also have a matching `<name>_skill` buff whose
+            // stacks mirror the skill level; keep it in sync.
+            let buff_name = format!("{name}_skill");
+            if let Some(buffs) = self.json.pointer_mut("/player/buffs").and_then(|v| v.as_array_mut()) {
+                for b in buffs.iter_mut() {
+                    let matches = b.get("name").and_then(|v| v.as_str()) == Some(buff_name.as_str());
+                    if matches {
+                        if let Some(obj) = b.as_object_mut() {
+                            obj.insert("stacks".into(), json!(points));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn delete_item(&mut self, uid: &str) -> Result<(), String> {
         let (group, idx_s) = uid.rsplit_once(':').ok_or_else(|| "Некорректный uid".to_string())?;
         let idx: usize = idx_s.parse().map_err(|_| "Некорректный индекс".to_string())?;
@@ -338,6 +401,140 @@ impl Dl1Save {
 
 fn pointer(group: &str) -> String {
     format!("/{}", group.replace('.', "/"))
+}
+
+/// Group and Russian display name for a DL1 skill (engine internal names are
+/// English identifiers like `LegendSkill_OneHandedDamage`).
+fn dl1_skill_info(name: &str) -> (&'static str, String) {
+    if let Some(level) = name.strip_prefix("AutoSkill_LegendLevel") {
+        return ("Легенда", format!("Порог легенды: {level} ур."));
+    }
+    if let Some(rest) = name.strip_prefix("LegendSkill_") {
+        let label = match rest {
+            "UnarmedDamage" => "Урон без оружия",
+            "OneHandedDamage" => "Урон одноручным оружием",
+            "TwoHandedDamage" => "Урон двуручным оружием",
+            "FirearmsDamage" => "Урон огнестрелом",
+            "BowDamage" => "Урон из лука",
+            "ThrowingDamage" => "Урон метательным оружием",
+            "MaxStamina" => "Макс. выносливость",
+            "MaxHealth" => "Макс. здоровье",
+            "HealthRegeneration" => "Регенерация здоровья",
+            "HealingEfficiency" => "Эффективность лечения",
+            other => other,
+        };
+        return ("Легенда", label.to_string());
+    }
+    if let Some(level) = name.strip_prefix("AutoSkill_ReputationLevel") {
+        return ("Выживание", format!("Автонавык: репутация {level}"));
+    }
+    if name.starts_with("Car") {
+        let label = match name {
+            "CarParts1" => "Запчасти для багги I",
+            "CarParts2" => "Запчасти для багги II",
+            "CarParts3" => "Запчасти для багги III",
+            "CarParts4" => "Запчасти для багги IV",
+            "CarParts5" => "Запчасти для багги V",
+            "CarNitro1" => "Нитро I",
+            "CarNitro2" => "Нитро II",
+            "CarAlarm" => "Сигнализация багги",
+            "CarRemoteControl" => "Дистанционное управление",
+            "CarCage1" => "Каркас багги I",
+            "CarCage2" => "Каркас багги II",
+            "CarCage3" => "Каркас багги III",
+            "CarMineLauncher" => "Миномёт",
+            "CarRammingBar1" => "Тараны I",
+            "CarRammingBar2" => "Тараны II",
+            "CarUVLights1" => "УФ-фары I",
+            "CarUVLights2" => "УФ-фары II",
+            "CarFuelTank1" => "Топливный бак I",
+            "CarFuelTank2" => "Топливный бак II",
+            "CarSuspension" => "Подвеска",
+            "CarRepair1" => "Ремонт багги I",
+            "CarElectricCage" => "Электрическая клетка",
+            "CarFlamethrower" => "Огнемёт",
+            other => other,
+        };
+        return ("Багги", label.to_string());
+    }
+    let (group, label) = match name {
+        // Сила
+        "StunAttacks" => ("Сила", "Оглушающие удары"),
+        "Stunning" => ("Сила", "Оглушение"),
+        "Multithrow" => ("Сила", "Мультиброс"),
+        "WeaponThrow" => ("Сила", "Бросок оружия"),
+        "Health1" => ("Сила", "Здоровье I"),
+        "ThrowableDamage" => ("Сила", "Урон метательного оружия"),
+        "Finisher" => ("Сила", "Добивание"),
+        "combatprof1" => ("Сила", "Боевое мастерство I"),
+        "WeaponProficiency" => ("Сила", "Владение оружием"),
+        "ChargeAttack" => ("Сила", "Атака с разбега"),
+        "GroundPound" => ("Сила", "Удар по земле"),
+        "DeathFromAbove" => ("Сила", "Смерть свыше"),
+        "GroundPound2" => ("Сила", "Удар по земле II"),
+        "Health2" => ("Сила", "Здоровье II"),
+        "Overpowered2b" => ("Сила", "Сокрушающий удар"),
+        "SpinAttack" => ("Сила", "Круговая атака"),
+        "Stomp" => ("Сила", "Топот"),
+        "SpinAttack2" => ("Сила", "Круговая атака II"),
+        "KillFrenzy" => ("Сила", "Жажда убийства"),
+        "combatprof2" => ("Сила", "Боевое мастерство II"),
+        "Health3" => ("Сила", "Здоровье III"),
+        "SilentKill" => ("Сила", "Бесшумное убийство"),
+        "UltimateFighter" => ("Сила", "Идеальный боец"),
+        // Ловкость
+        "Dodge" => ("Ловкость", "Уклонение"),
+        "NageWaza" => ("Ловкость", "Броски"),
+        "NageWaza2" => ("Ловкость", "Броски II"),
+        "Slide" => ("Ловкость", "Подкат"),
+        "DropKick" => ("Ловкость", "Удар с ноги в прыжке"),
+        "JumpOverZombie" => ("Ловкость", "Прыжок через зомби"),
+        "HealthRegen1" => ("Ловкость", "Регенерация здоровья I"),
+        "LegBreaker" => ("Ловкость", "Перелом ног"),
+        "DropKick2" => ("Ловкость", "Удар с ноги в прыжке II"),
+        "JumpOverZombie2" => ("Ловкость", "Прыжок через зомби II"),
+        "runningprof1" => ("Ловкость", "Бегун I"),
+        "FastBreak" => ("Ловкость", "Быстрый рывок"),
+        "SafeLanding" => ("Ловкость", "Безопасное приземление"),
+        "Lookback" => ("Ловкость", "Взгляд назад"),
+        "FastBreak2" => ("Ловкость", "Быстрый рывок II"),
+        "SafeLanding2" => ("Ловкость", "Безопасное приземление II"),
+        "Tackle" => ("Ловкость", "Толчок"),
+        "Tackle2" => ("Ловкость", "Толчок II"),
+        "FastBreak3" => ("Ловкость", "Быстрый рывок III"),
+        "runningprof2" => ("Ловкость", "Бегун II"),
+        "WallRun" => ("Ловкость", "Бег по стенам"),
+        "HealthRegen2" => ("Ловкость", "Регенерация здоровья II"),
+        "UltimateRunner" => ("Ловкость", "Идеальный бегун"),
+        // Выживание
+        "Survival101" => ("Выживание", "Выживание 101"),
+        "BackpackUpgrade2" => ("Выживание", "Улучшение рюкзака II"),
+        "BackpackUpgrade3" => ("Выживание", "Улучшение рюкзака III"),
+        "BlueprintsKnives" => ("Выживание", "Чертежи ножей"),
+        "BlueprintsGrenades" => ("Выживание", "Чертежи гранат"),
+        "BlueprintsFirecrackers" => ("Выживание", "Чертежи петард"),
+        "Potions" => ("Выживание", "Зелья"),
+        "ShopDiscount1" => ("Выживание", "Скидка у торговцев I"),
+        "ShopDiscount2" => ("Выживание", "Скидка у торговцев II"),
+        "ShopDiscount3" => ("Выживание", "Скидка у торговцев III"),
+        "BoostsExtender" => ("Выживание", "Продление усилителей"),
+        "craftingexpertise" => ("Выживание", "Мастерство крафта"),
+        "StatusTraps1" => ("Выживание", "Ловушки I"),
+        "StatusTraps2" => ("Выживание", "Ловушки II"),
+        "RepairLuck" => ("Выживание", "Удача при ремонте"),
+        "NimbleHands" => ("Выживание", "Ловкие руки"),
+        "StatusCamouflage" => ("Выживание", "Маскировка"),
+        "StatusCamouflage2" => ("Выживание", "Маскировка II"),
+        "StatusShield" => ("Выживание", "Щит"),
+        "StatusShieldCrafting" => ("Выживание", "Крафт щита"),
+        "StatusHook" => ("Выживание", "Крюк"),
+        "ElementalCrit" => ("Выживание", "Стихийный крит"),
+        "CraftingMaster" => ("Выживание", "Мастер крафта"),
+        "UltimateSurvivor" => ("Выживание", "Идеальный выживший"),
+        _ => ("Прочее", ""),
+    };
+    let display = if label.is_empty() { prettify_identifier(name) } else { label.to_string() };
+    (group, display)
 }
 
 fn parse_num(s: &str) -> Result<f64, String> {
@@ -501,4 +698,69 @@ fn item_view(it: &Value, group: &str, label: &str, index: usize) -> Option<ItemV
         can_delete: true,
         can_duplicate: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Dl1Save {
+        Dl1Save {
+            json: json!({
+                "daytime": { "daysElapsed": 1, "timeOfDay": 0.5 },
+                "player": {
+                    "health": 100.0,
+                    "fury": 1.0,
+                    "skills": [
+                        { "name": "Dodge", "unknown": { "unknown001": 1, "unknown002": 0, "unknown003": 0 } },
+                        { "name": "LegendSkill_OneHandedDamage", "unknown": { "unknown001": 100, "unknown002": 0, "unknown003": 0 } },
+                        { "name": "AutoSkill_LegendLevel25", "unknown": { "unknown001": 1, "unknown002": 0, "unknown003": 0 } },
+                        { "name": "CarNitro1", "unknown": { "unknown001": 1, "unknown002": 1, "unknown003": 0 } }
+                    ],
+                    "buffs": [
+                        { "name": "Dodge_skill", "stacks": 1 },
+                        { "name": "LegendSkill_OneHandedDamage_skill", "stacks": 100 }
+                    ]
+                }
+            }),
+            source_path: PathBuf::from("sample.sav"),
+            helper: PathBuf::from("editor.exe"),
+        }
+    }
+
+    #[test]
+    fn skill_view_localizes_groups_and_reads_level() {
+        let save = sample();
+        let view = save.view(&profile(GameId::Dl1));
+        assert_eq!(view.skills.len(), 4);
+        let dodge = view.skills.iter().find(|s| s.name == "Dodge").unwrap();
+        assert_eq!(dodge.points, 1);
+        assert_eq!(dodge.display_name, "Уклонение");
+        assert_eq!(dodge.group_label, "Ловкость");
+        assert!(dodge.editable);
+        let legend = view.skills.iter().find(|s| s.name == "LegendSkill_OneHandedDamage").unwrap();
+        assert_eq!(legend.points, 100);
+        assert_eq!(legend.display_name, "Урон одноручным оружием");
+        assert_eq!(legend.group_label, "Легенда");
+        let threshold = view.skills.iter().find(|s| s.name == "AutoSkill_LegendLevel25").unwrap();
+        assert_eq!(threshold.display_name, "Порог легенды: 25 ур.");
+        let car = view.skills.iter().find(|s| s.name == "CarNitro1").unwrap();
+        assert_eq!(car.group_label, "Багги");
+        assert_eq!(car.display_name, "Нитро I");
+    }
+
+    #[test]
+    fn apply_skill_edits_updates_level_and_buff() {
+        let mut save = sample();
+        save.apply_skill_edits(&[SkillEdit { uid: "skill:1".into(), points: 77 }]).unwrap();
+        assert_eq!(save.json.pointer("/player/skills/1/unknown/unknown001").and_then(|v| v.as_u64()), Some(77));
+        let buff = save.json.pointer("/player/buffs/1").unwrap();
+        assert_eq!(buff.get("name").and_then(|v| v.as_str()), Some("LegendSkill_OneHandedDamage_skill"));
+        assert_eq!(buff.get("stacks").and_then(|v| v.as_u64()), Some(77));
+        assert!(save.apply_skill_edits(&[SkillEdit { uid: "skill:1".into(), points: 70000 }]).is_err());
+        assert!(save.apply_skill_edits(&[SkillEdit { uid: "skill:99".into(), points: 1 }]).is_err());
+        assert!(save.apply_skill_edits(&[SkillEdit { uid: "bad:1".into(), points: 1 }]).is_err());
+        // Failed edits must not change anything.
+        assert_eq!(save.json.pointer("/player/skills/1/unknown/unknown001").and_then(|v| v.as_u64()), Some(77));
+    }
 }

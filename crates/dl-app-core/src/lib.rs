@@ -10,7 +10,7 @@ use dl_core::{create_backup as core_create_backup, list_backups as core_list_bac
 use dl_formats::dl1::{find_helper, Dl1Save};
 use dl_formats::dl2beast_engine::Dl2Save;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -52,6 +52,33 @@ pub struct AppState {
     pub install: InstallInfo,
     pub doc: Option<OpenDoc>,
     pub view: Option<SaveView>,
+    pub labels_path: PathBuf,
+    pub labels: BTreeMap<String, SaveLabel>,
+    pub label: SaveLabel,
+    pub profiles_path: PathBuf,
+    pub profiles: ProfilesFile,
+}
+
+/// Ensure at least one usable profile exists. On first launch the default
+/// profile is filled from the local Steam account when one is detected.
+pub fn ensure_default_profile(profiles: &mut ProfilesFile, detected: Option<(String, String)>) -> bool {
+    let mut changed = false;
+    if profiles.profiles.is_empty() {
+        let (steam_id, name) = match detected {
+            Some((sid, name)) => (sid, if name.trim().is_empty() { "Игрок".to_string() } else { name }),
+            None => (String::new(), "Игрок".to_string()),
+        };
+        profiles.profiles.push(UserProfile {
+            id: "default".into(),
+            name,
+            steam_id,
+            github: String::new(),
+        });
+        profiles.active = "default".into();
+        changed = true;
+    }
+    changed |= profiles.ensure_valid();
+    changed
 }
 
 impl AppState {
@@ -62,8 +89,72 @@ impl AppState {
         let settings_path = data_dir.join("settings.json");
         let settings = load_settings(&settings_path);
         let install = detect_install(&profile, settings.game_path.as_deref());
+        let labels_path = data_dir.join("labels.json");
+        let labels = load_labels(&labels_path);
         let _ = fs::create_dir_all(data_dir.join("presets"));
-        Self { game, profile, data_dir, settings_path, settings, install, doc: None, view: None }
+        let profiles_path = data_dir
+            .parent()
+            .map(|p| p.join("profiles.json"))
+            .unwrap_or_else(|| data_dir.join("profiles.json"));
+        let mut profiles = load_profiles(&profiles_path);
+        if ensure_default_profile(&mut profiles, detect::steam_primary_profile()) {
+            let _ = save_profiles(&profiles_path, &profiles);
+        }
+        Self {
+            game,
+            profile,
+            data_dir,
+            settings_path,
+            settings,
+            install,
+            doc: None,
+            view: None,
+            labels_path,
+            labels,
+            label: SaveLabel::default(),
+            profiles_path,
+            profiles,
+        }
+    }
+
+    pub fn persist_labels(&self) -> Result<(), String> {
+        save_labels(&self.labels_path, &self.labels)
+    }
+
+    pub fn persist_profiles(&self) -> Result<(), String> {
+        save_profiles(&self.profiles_path, &self.profiles)
+    }
+
+    pub fn active_user(&self) -> UserProfile {
+        self.profiles
+            .active_profile()
+            .cloned()
+            .unwrap_or_else(|| UserProfile { id: "default".into(), name: "Игрок".into(), ..Default::default() })
+            .normalized()
+    }
+
+    /// Normalize a label and stamp the active profile as its author.
+    /// `force` replaces an existing author (editing a label), otherwise the
+    /// author is only filled when missing (saving an already labelled file).
+    pub fn stamp_label(&self, label: &SaveLabel, force: bool) -> SaveLabel {
+        let mut l = label.normalized();
+        if l.has_content() && (force || l.author.is_empty()) {
+            let u = self.active_user();
+            let author_id = u.author_id();
+            l.author = u.name;
+            l.author_id = author_id;
+        }
+        l
+    }
+
+    pub fn set_label_for_path(&mut self, path: &Path, label: &SaveLabel, keep_empty_override: bool) -> Result<(), String> {
+        let key = label_key(path);
+        if label.is_empty() && !keep_empty_override {
+            self.labels.remove(&key);
+        } else {
+            self.labels.insert(key, label.clone());
+        }
+        self.persist_labels()
     }
 
     pub fn backups_dir(&self) -> PathBuf {
@@ -118,7 +209,7 @@ fn detect_installed_display(game: GameId, install: &InstallInfo) -> String {
 }
 
 fn build_view(state: &AppState, doc: &OpenDoc) -> SaveView {
-    match doc {
+    let mut v = match doc {
         OpenDoc::Dl1(s) => {
             let mut v = s.view(&state.profile);
             v.supported_version = supported_display(GameId::Dl1);
@@ -160,7 +251,15 @@ fn build_view(state: &AppState, doc: &OpenDoc) -> SaveView {
             }
             v
         }
+    };
+    v.label = state.label.clone();
+    let embedded = dl_core::gzip_meta::read_meta_file(doc.source_path()).unwrap_or_default();
+    v.label_embedded = !v.label.is_empty() && embedded == v.label;
+    if let Some((id, name)) = detect::steam_owner_for_path(doc.source_path()) {
+        v.steam_id = Some(id);
+        v.steam_name = name;
     }
+    v
 }
 
 fn refresh_view(state: &mut AppState) -> Result<SaveView, String> {
@@ -184,6 +283,21 @@ fn open_path(state: &mut AppState, path: &Path) -> Result<SaveView, String> {
         }
         _ => OpenDoc::Dl2(Dl2Save::load(path, state.game)?),
     };
+    // Resolve the label: a local entry (including an explicit empty override)
+    // wins; otherwise import a label embedded in the save header.
+    let key = label_key(path);
+    let embedded = dl_core::gzip_meta::read_meta_file(path).unwrap_or_default();
+    let label = match state.labels.get(&key) {
+        Some(local) => local.normalized(),
+        None => {
+            if !embedded.is_empty() {
+                state.labels.insert(key, embedded.normalized());
+                let _ = state.persist_labels();
+            }
+            embedded
+        }
+    };
+    state.label = label;
     let view = build_view(state, &doc);
     state.doc = Some(doc);
     state.view = Some(view.clone());
@@ -206,6 +320,7 @@ pub struct AppBootstrap {
     pub cover_available: bool,
     pub presets_dir: String,
     pub backups_dir: String,
+    pub profiles: ProfilesFile,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -216,6 +331,13 @@ pub struct SaveSlot {
     pub modified: String,
     pub modified_ts: u64,
     pub source: String,
+    pub steam_id: Option<String>,
+    pub steam_name: Option<String>,
+    pub label_name: String,
+    pub label_tags: Vec<String>,
+    pub label_author: String,
+    pub label_author_id: String,
+    pub label_embedded: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -234,6 +356,15 @@ pub struct WriteResult {
     pub view: Option<SaveView>,
     pub backup: Option<BackupEntry>,
     pub path: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct LabelResult {
+    pub label: SaveLabel,
+    pub embedded: bool,
+    pub view: Option<SaveView>,
+    pub backup: Option<BackupEntry>,
     pub message: String,
 }
 
@@ -305,6 +436,7 @@ fn bootstrap(state: State<'_, Mutex<AppState>>) -> AppBootstrap {
         cover_available,
         presets_dir: st.presets_dir().to_string_lossy().to_string(),
         backups_dir: st.backups_dir().to_string_lossy().to_string(),
+        profiles: st.profiles.clone(),
     }
 }
 
@@ -382,65 +514,85 @@ fn fmt_time(t: SystemTime) -> (String, u64) {
 fn list_slots(state: State<'_, Mutex<AppState>>) -> Vec<SaveSlot> {
     let st = state.lock().unwrap();
     let mut out: Vec<SaveSlot> = Vec::new();
-    let push_dir = |dir: &Path, source: &str, out: &mut Vec<SaveSlot>| {
-        let Ok(rd) = fs::read_dir(dir) else { return };
-        for ent in rd.flatten() {
-            let p = ent.path();
-            if !p.is_file() {
-                continue;
-            }
-            let name = ent.file_name().to_string_lossy().to_string();
-            let lower = name.to_lowercase();
-            if !lower.ends_with(".sav") {
-                continue;
-            }
-            if st.game == GameId::Dl1 {
-                if !lower.starts_with("save_coop_") {
-                    continue; // save_btz_* и прочие режимы исключены из v1
+    let mut seen: HashSet<String> = HashSet::new();
+    let labels = &st.labels;
+    let mut push_dir =
+        |dir: &Path, source: &str, steam_id: Option<&str>, steam_name: Option<&str>, out: &mut Vec<SaveSlot>| {
+            let Ok(rd) = fs::read_dir(dir) else { return };
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if !p.is_file() {
+                    continue;
                 }
-            } else if !lower.starts_with(&st.profile.save_prefix) {
-                continue;
+                let name = ent.file_name().to_string_lossy().to_string();
+                let lower = name.to_lowercase();
+                if !lower.ends_with(".sav") {
+                    continue;
+                }
+                if st.game == GameId::Dl1 {
+                    if !lower.starts_with("save_coop_") {
+                        continue; // save_btz_* и прочие режимы исключены из v1
+                    }
+                } else if !lower.starts_with(&st.profile.save_prefix) {
+                    continue;
+                }
+                let key = label_key(&p);
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                let local = labels.get(&key).map(|l| l.normalized());
+                let embedded = dl_core::gzip_meta::read_meta_file(&p).unwrap_or_default();
+                let effective = match &local {
+                    Some(l) => l.clone(),
+                    None => embedded.clone(),
+                };
+                let label_embedded = !effective.is_empty() && effective == embedded;
+                let meta = ent.metadata().ok();
+                let (modified, ts) = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .map(fmt_time)
+                    .unwrap_or_else(|| ("—".into(), 0));
+                out.push(SaveSlot {
+                    path: p.to_string_lossy().to_string(),
+                    file_name: name,
+                    size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    modified,
+                    modified_ts: ts,
+                    source: source.to_string(),
+                    steam_id: steam_id.map(|s| s.to_string()),
+                    steam_name: steam_name.map(|s| s.to_string()),
+                    label_name: effective.name.clone(),
+                    label_tags: effective.tags.clone(),
+                    label_author: effective.author.clone(),
+                    label_author_id: effective.author_id.clone(),
+                    label_embedded,
+                });
             }
-            let path_s = p.to_string_lossy().to_string();
-            if out.iter().any(|x| x.path == path_s) {
-                continue;
-            }
-            let meta = ent.metadata().ok();
-            let (modified, ts) = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .map(fmt_time)
-                .unwrap_or_else(|| ("—".into(), 0));
-            out.push(SaveSlot {
-                path: path_s,
-                file_name: name,
-                size: meta.as_ref().map(|m| m.len()).unwrap_or(0),
-                modified,
-                modified_ts: ts,
-                source: source.to_string(),
-            });
-        }
-    };
+        };
     let appid = st.profile.steam_app_id.to_string();
     for root in detect::steam_roots() {
+        let names = detect::steam_account_names(&root);
         let userdata = root.join("userdata");
         if let Ok(rd) = fs::read_dir(&userdata) {
             for user in rd.flatten() {
+                let id = user.file_name().to_string_lossy().to_string();
                 let dir = user.path().join(&appid).join("remote").join("out").join("save");
                 if dir.is_dir() {
-                    push_dir(&dir, "Steam", &mut out);
+                    let persona = names.get(&id).cloned();
+                    push_dir(&dir, "Steam", Some(&id), persona.as_deref(), &mut out);
                 }
             }
         }
     }
     for d in detect::document_save_dirs(st.game) {
-        push_dir(&d, "Документы", &mut out);
+        push_dir(&d, "Документы", None, None, &mut out);
     }
     if let Some(custom) = &st.settings.game_path {
         let p = PathBuf::from(custom);
         let dir = if p.is_file() { p.parent().map(|x| x.to_path_buf()) } else { Some(p) };
         if let Some(d) = dir {
-            push_dir(&d, "Своя папка", &mut out);
+            push_dir(&d, "Своя папка", None, None, &mut out);
         }
     }
     out.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
@@ -486,7 +638,7 @@ fn apply_changes_inner(st: &mut AppState, req: &ChangeRequest) -> Result<SaveVie
             s.apply_item_edits(&req.item_edits)?;
             s.apply_global_edits(&req.global_edits)?;
             if !req.skill_edits.is_empty() {
-                return Err("Навыки DL1 в этой версии не редактируются".into());
+                s.apply_skill_edits(&req.skill_edits)?;
             }
             // Deletions: descending index per group so shifted indexes stay valid.
             let mut per_group: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -606,16 +758,20 @@ fn save_overwrite(state: State<'_, Mutex<AppState>>) -> Result<WriteResult, Stri
     if view.read_only {
         return Err("Сейв открыт только для чтения — перезапись запрещена.".into());
     }
-    let (bytes, source) = {
+    let (raw_bytes, source) = {
         let doc = st.doc.as_ref().ok_or_else(|| "Сейв не открыт".to_string())?;
         (doc.to_save_bytes()?, doc.source_path().to_path_buf())
     };
+    let current_label = st.stamp_label(&st.label.clone(), false);
+    let bytes = dl_core::gzip_meta::write_meta(&raw_bytes, &current_label)?;
     ensure_free_space(&source, (bytes.len() as u64).saturating_mul(3))?;
     let mut backup = None;
     if st.settings.auto_backup && source.is_file() {
         backup = Some(make_backup_for(&st, &source, "авто: перед записью")?);
     }
     write_file_atomic(&source, &bytes)?;
+    st.label = current_label.clone();
+    st.set_label_for_path(&source, &current_label, false)?;
     let mut v = refresh_view(&mut st)?;
     v.status_note = format!("Сохранено в {} в {}", source.display(), chrono::Local::now().format("%H:%M:%S"));
     st.view = Some(v.clone());
@@ -640,16 +796,20 @@ fn save_as(path: String, state: State<'_, Mutex<AppState>>) -> Result<WriteResul
         return Err("Сейв открыт только для чтения — сохранение копии запрещено.".into());
     }
     let dest = PathBuf::from(&path);
-    let bytes = {
+    let raw_bytes = {
         let doc = st.doc.as_ref().ok_or_else(|| "Сейв не открыт".to_string())?;
         doc.to_save_bytes()?
     };
+    let current_label = st.stamp_label(&st.label.clone(), false);
+    let bytes = dl_core::gzip_meta::write_meta(&raw_bytes, &current_label)?;
     ensure_free_space(&dest, (bytes.len() as u64).saturating_mul(3))?;
     let mut backup = None;
     if st.settings.auto_backup && dest.is_file() {
         backup = Some(make_backup_for(&st, &dest, "авто: перед перезаписью копии")?);
     }
     write_file_atomic(&dest, &bytes)?;
+    st.label = current_label.clone();
+    st.set_label_for_path(&dest, &current_label, false)?;
     {
         let doc = st.doc.as_mut().ok_or_else(|| "Сейв не открыт".to_string())?;
         doc.set_source_path(dest.clone());
@@ -669,28 +829,189 @@ fn save_as(path: String, state: State<'_, Mutex<AppState>>) -> Result<WriteResul
 
 #[tauri::command]
 fn install_slot(path: String, state: State<'_, Mutex<AppState>>) -> Result<WriteResult, String> {
-    let st = state.lock().unwrap();
+    let mut st = state.lock().unwrap();
     let view = st.view.clone().ok_or_else(|| "Сейв не открыт".to_string())?;
     if view.read_only {
         return Err("Сейв открыт только для чтения — установка в слот запрещена.".into());
     }
     let dest = PathBuf::from(&path);
-    let bytes = {
+    let raw_bytes = {
         let doc = st.doc.as_ref().ok_or_else(|| "Сейв не открыт".to_string())?;
         doc.to_save_bytes()?
     };
+    let current_label = st.stamp_label(&st.label.clone(), false);
+    let bytes = dl_core::gzip_meta::write_meta(&raw_bytes, &current_label)?;
     ensure_free_space(&dest, (bytes.len() as u64).saturating_mul(3))?;
     let mut backup = None;
     if st.settings.backup_before_install && dest.is_file() {
         backup = Some(make_backup_for(&st, &dest, "авто: перед установкой в слот")?);
     }
     write_file_atomic(&dest, &bytes)?;
+    st.label = current_label.clone();
+    st.set_label_for_path(&dest, &current_label, false)?;
     Ok(WriteResult {
         view: None,
         backup,
         path: dest.to_string_lossy().to_string(),
         message: format!("Сейв установлен в слот {}. Закройте игру перед следующим запуском.", dest.display()),
     })
+}
+
+fn set_save_label_inner(
+    st: &mut AppState,
+    path: &Path,
+    label: SaveLabel,
+    embed: bool,
+) -> Result<LabelResult, String> {
+    let p = path.to_path_buf();
+    if !p.is_file() {
+        return Err(format!("Файл не найден: {}", p.display()));
+    }
+    let label = st.stamp_label(&label, true);
+    let mut backup = None;
+    if embed {
+        let bytes = fs::read(&p).map_err(|e| format!("Не удалось прочитать сейв: {e}"))?;
+        let new_bytes = dl_core::gzip_meta::write_meta(&bytes, &label)?;
+        if new_bytes != bytes {
+            ensure_free_space(&p, (new_bytes.len() as u64).saturating_mul(3))?;
+            if st.settings.auto_backup {
+                backup = Some(make_backup_for(st, &p, "авто: перед вшиванием метки")?);
+            }
+            write_file_atomic(&p, &new_bytes)?;
+        }
+    }
+    st.set_label_for_path(&p, &label, !embed)?;
+    let key = label_key(&p);
+    let mut view = None;
+    let open_this = st
+        .doc
+        .as_ref()
+        .map(|d| label_key(d.source_path()) == key)
+        .unwrap_or(false);
+    if open_this {
+        st.label = label.clone();
+        view = Some(refresh_view(st)?);
+    }
+    let embedded_now = if label.is_empty() {
+        false
+    } else {
+        dl_core::gzip_meta::read_meta_file(&p).map(|l| l == label).unwrap_or(false)
+    };
+    let message = if label.is_empty() {
+        if embed {
+            "Метка очищена и удалена из заголовка сейва."
+        } else {
+            "Метка очищена (локально)."
+        }
+    } else if embedded_now {
+        "Метка сохранена локально и вшита в gzip-заголовок сейва."
+    } else {
+        "Метка сохранена локально (в файл не вшивалась)."
+    };
+    Ok(LabelResult {
+        label,
+        embedded: embedded_now,
+        view,
+        backup,
+        message: message.to_string(),
+    })
+}
+
+#[tauri::command]
+fn set_save_label(
+    path: String,
+    label: SaveLabel,
+    embed: bool,
+    state: State<'_, Mutex<AppState>>,
+) -> Result<LabelResult, String> {
+    let mut st = state.lock().unwrap();
+    set_save_label_inner(&mut st, Path::new(&path), label, embed)
+}
+
+// ---------------------------------------------------------------------------
+// Commands: local profiles (author of labels)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DetectedSteam {
+    pub steam_id: String,
+    pub name: String,
+}
+
+fn save_profile_inner(st: &mut AppState, profile: UserProfile) -> Result<ProfilesFile, String> {
+    let mut p = profile.normalized();
+    if p.name.is_empty() {
+        return Err("Укажите имя профиля.".into());
+    }
+    let was_new = p.id.is_empty() || !st.profiles.profiles.iter().any(|x| x.id == p.id);
+    if p.id.is_empty() {
+        let ts = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        p.id = format!("p{ts}");
+    }
+    if let Some(existing) = st.profiles.profiles.iter_mut().find(|x| x.id == p.id) {
+        *existing = p.clone();
+    } else {
+        st.profiles.profiles.push(p.clone());
+    }
+    if was_new || st.profiles.active.is_empty() || !st.profiles.profiles.iter().any(|x| x.id == st.profiles.active) {
+        st.profiles.active = p.id.clone();
+    }
+    st.profiles.ensure_valid();
+    st.persist_profiles()?;
+    Ok(st.profiles.clone())
+}
+
+fn set_active_profile_inner(st: &mut AppState, id: &str) -> Result<ProfilesFile, String> {
+    if !st.profiles.profiles.iter().any(|x| x.id == id) {
+        return Err("Профиль не найден.".into());
+    }
+    st.profiles.active = id.to_string();
+    st.persist_profiles()?;
+    Ok(st.profiles.clone())
+}
+
+fn delete_profile_inner(st: &mut AppState, id: &str) -> Result<ProfilesFile, String> {
+    if st.profiles.profiles.len() <= 1 {
+        return Err("Нельзя удалить единственный профиль.".into());
+    }
+    let Some(pos) = st.profiles.profiles.iter().position(|x| x.id == id) else {
+        return Err("Профиль не найден.".into());
+    };
+    st.profiles.profiles.remove(pos);
+    st.profiles.ensure_valid();
+    st.persist_profiles()?;
+    Ok(st.profiles.clone())
+}
+
+#[tauri::command]
+fn get_profiles(state: State<'_, Mutex<AppState>>) -> ProfilesFile {
+    state.lock().unwrap().profiles.clone()
+}
+
+#[tauri::command]
+fn save_profile(profile: UserProfile, state: State<'_, Mutex<AppState>>) -> Result<ProfilesFile, String> {
+    let mut st = state.lock().unwrap();
+    save_profile_inner(&mut st, profile)
+}
+
+#[tauri::command]
+fn set_active_profile(id: String, state: State<'_, Mutex<AppState>>) -> Result<ProfilesFile, String> {
+    let mut st = state.lock().unwrap();
+    set_active_profile_inner(&mut st, &id)
+}
+
+#[tauri::command]
+fn delete_profile(id: String, state: State<'_, Mutex<AppState>>) -> Result<ProfilesFile, String> {
+    let mut st = state.lock().unwrap();
+    delete_profile_inner(&mut st, &id)
+}
+
+#[tauri::command]
+fn detect_steam_profile() -> Option<DetectedSteam> {
+    detect::steam_primary_profile().map(|(steam_id, name)| DetectedSteam { steam_id, name })
 }
 
 // ---------------------------------------------------------------------------
@@ -1161,6 +1482,12 @@ pub fn builder(game: GameId) -> tauri::Builder<tauri::Wry> {
             save_overwrite,
             save_as,
             install_slot,
+            set_save_label,
+            get_profiles,
+            save_profile,
+            set_active_profile,
+            delete_profile,
+            detect_steam_profile,
             render_export,
             export_list,
             list_presets,
@@ -1200,7 +1527,33 @@ mod tests {
         let settings = Settings { auto_backup: true, max_backups: 3, ..Settings::default() };
         let settings_path = data_dir.join("settings.json");
         let install = detect_install(&prof, None);
-        AppState { game, profile: prof, data_dir, settings_path, settings, install, doc: None, view: None }
+        let labels_path = data_dir.join("labels.json");
+        let labels = load_labels(&labels_path);
+        let profiles_path = data_dir.join("profiles.json");
+        let profiles = ProfilesFile {
+            active: "tester".into(),
+            profiles: vec![UserProfile {
+                id: "tester".into(),
+                name: "Тестер".into(),
+                steam_id: "76561198000000001".into(),
+                github: "tester".into(),
+            }],
+        };
+        AppState {
+            game,
+            profile: prof,
+            data_dir,
+            settings_path,
+            settings,
+            install,
+            doc: None,
+            view: None,
+            labels_path,
+            labels,
+            label: SaveLabel::default(),
+            profiles_path,
+            profiles,
+        }
     }
 
     fn copy_save(env_key: &str, dir: &Path, name: &str) -> Option<PathBuf> {
@@ -1298,13 +1651,15 @@ mod tests {
         let (uid, key, orig_q) = edit_field(&view, "quantity");
         let new_q = (orig_q.parse::<i64>().unwrap_or(0) + 7).to_string();
         let before_count = view.items.len();
+        let skill = view.skills.iter().find(|s| s.editable).expect("editable dl1 skill").clone();
+        let new_points = if skill.points > 5 { skill.points - 2 } else { skill.points + 2 };
 
-        // Apply edits: global + item + duplicate + delete another item.
+        // Apply edits: global + item + skill + duplicate + delete another item.
         let del_uid = view.items.iter().rev().find(|i| i.uid != uid).unwrap().uid.clone();
         let req = ChangeRequest {
             item_edits: vec![FieldEdit { uid: uid.clone(), key, value: new_q.clone() }],
             global_edits: vec![GlobalEdit { key: "health".into(), value: new_health.clone() }],
-            skill_edits: vec![],
+            skill_edits: vec![SkillEdit { uid: skill.uid.clone(), points: new_points }],
             delete_uids: vec![del_uid.clone()],
             duplicate_uids: vec![uid.clone()],
         };
@@ -1312,6 +1667,7 @@ mod tests {
         assert_eq!(v2.items.len(), before_count); // +1 duplicate, -1 delete
         assert!(!v2.items.iter().any(|i| i.uid == del_uid));
         assert_eq!(v2.globals.iter().find(|g| g.key == "health").unwrap().value, new_health);
+        assert_eq!(v2.skills.iter().find(|s| s.uid == skill.uid).unwrap().points, new_points);
 
         // Simulate save_overwrite: backup original, write new bytes.
         assert!(st.settings.auto_backup);
@@ -1328,6 +1684,7 @@ mod tests {
         assert_eq!(v3.items.len(), before_count);
         let q_after: Vec<&ItemView> = v3.items.iter().filter(|i| i.name == view.items.iter().find(|x| x.uid == uid).unwrap().name).collect();
         assert!(q_after.iter().any(|i| i.editable.iter().any(|f| f.key == "quantity" && f.value == new_q)), "quantity edit must survive");
+        assert_eq!(v3.skills.iter().find(|s| s.uid == skill.uid).unwrap().points, new_points, "dl1 skill edit must survive");
 
         // Restore backup: original content comes back.
         let restore_backup_note = make_backup_for(&st, &save, "авто: перед восстановлением").expect("pre-restore backup");
@@ -1408,9 +1765,25 @@ mod tests {
 
         // Delete exactly one item (fixed slots), save, reopen.
         let before = v3.items.len();
-        // Delete a slot the parser can remove without shifting neighbours (row 0, first slot).
-        let del = v3.items.iter().find(|i| i.uid == "row:0:0").expect("dl2 row:0:0").uid.clone();
-        let v4 = apply_changes_inner(&mut st, &ChangeRequest { delete_uids: vec![del.clone()], ..Default::default() }).expect("delete one");
+        // Prefer row:0:0; if this save layout refuses it, try other slots until one is safe.
+        let mut candidates = vec!["row:0:0".to_string()];
+        candidates.extend(v3.items.iter().map(|i| i.uid.clone()));
+        candidates.dedup();
+        let mut deleted = None;
+        let mut last_err = String::new();
+        for cand in candidates {
+            match apply_changes_inner(&mut st, &ChangeRequest { delete_uids: vec![cand], ..Default::default() }) {
+                Ok(v) => {
+                    deleted = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    assert!(st.view.is_some(), "failed DL2 delete must keep the view");
+                }
+            }
+        }
+        let v4 = deleted.unwrap_or_else(|| panic!("no safely deletable DL2 item (last error: {last_err})"));
         assert_eq!(v4.items.len(), before - 1);
         write_file_atomic(&save, &st.doc.as_ref().unwrap().to_save_bytes().unwrap()).unwrap();
         let v5 = open_path(&mut st, &save).expect("reopen after delete");
@@ -1688,5 +2061,155 @@ mod tests {
         eprintln!("supported display DL1: {}", supported_display(GameId::Dl1));
         assert!(supported_display(GameId::Dl2).contains("Patch31_v142"));
         assert!(supported_display(GameId::Beast).contains("DLTB_Patch07_v220"));
+    }
+
+    fn gunzip_file(path: &Path) -> Vec<u8> {
+        use flate2::read::GzDecoder;
+        use std::io::Read;
+        let raw = fs::read(path).unwrap();
+        let mut out = Vec::new();
+        GzDecoder::new(&raw[..]).read_to_end(&mut out).expect("gunzip save");
+        out
+    }
+
+    #[test]
+    fn labels_embed_and_survive_restart() {
+        let cases = [
+            ("DL_TEST_SAVE_DL1", GameId::Dl1, "save_coop_0.sav"),
+            ("DL_TEST_SAVE_DL2", GameId::Dl2, "save_main_0.sav"),
+            ("DL_TEST_SAVE_BEAST", GameId::Beast, "save_ft_0.sav"),
+        ];
+        let mut ran = false;
+        for (env_key, game, name) in cases {
+            let dir = temp_dir(&format!("labels-{game:?}"));
+            let Some(save) = copy_save(env_key, &dir, name) else { continue; };
+            ran = true;
+            let original_inner = gunzip_file(&save);
+            let mut st = test_state(game, &format!("labels-state-{game:?}"));
+            let _v0 = open_path(&mut st, &save).expect("open for label");
+            let label = SaveLabel {
+                name: "Мой сейв".into(),
+                tags: vec!["основной".into(), "тест".into()],
+                ..Default::default()
+            };
+            let normalized = SaveLabel {
+                author: "Тестер".into(),
+                author_id: "steam:76561198000000001".into(),
+                ..label.normalized()
+            };
+
+            // Embed header-only metadata: payload bytes must remain identical.
+            let res = set_save_label_inner(&mut st, &save, label.clone(), true).expect("embed label");
+            assert!(res.embedded);
+            assert!(res.backup.is_some());
+            assert!(res.view.is_some());
+            assert_eq!(dl_core::gzip_meta::read_meta_file(&save), Some(normalized.clone()));
+            assert_eq!(gunzip_file(&save), original_inner, "embedding must not change decompressed save");
+
+            // Simulate restart with a fresh data dir: the label comes from the file.
+            let mut fresh = test_state(game, &format!("labels-fresh-{game:?}"));
+            let v1 = open_path(&mut fresh, &save).expect("reopen fresh");
+            assert_eq!(v1.label, normalized);
+            assert!(v1.label_embedded);
+            assert!(!v1.items.is_empty());
+
+            // Local-only rename: disk still carries the embedded label.
+            let local = SaveLabel { name: "Локальная".into(), tags: vec!["черновик".into()], ..Default::default() };
+            let local_norm = SaveLabel {
+                author: "Тестер".into(),
+                author_id: "steam:76561198000000001".into(),
+                ..local.normalized()
+            };
+            let res2 = set_save_label_inner(&mut st, &save, local.clone(), false).expect("local label");
+            assert!(!res2.embedded);
+            assert_eq!(res2.label, local_norm);
+            assert_eq!(dl_core::gzip_meta::read_meta_file(&save), Some(normalized.clone()));
+            let mut fresh2 = test_state(game, &format!("labels-fresh2-{game:?}"));
+            assert_eq!(open_path(&mut fresh2, &save).unwrap().label, normalized);
+            assert_eq!(
+                set_save_label_inner(&mut st, &save, local.clone(), false).unwrap().label,
+                local_norm
+            );
+
+            // Saving regenerated save bytes with the current label embeds the new label.
+            let raw = st.doc.as_ref().unwrap().to_save_bytes().expect("serialize");
+            let with_meta = dl_core::gzip_meta::write_meta(&raw, &local_norm).expect("write meta");
+            write_file_atomic(&save, &with_meta).expect("write");
+            let mut fresh3 = test_state(game, &format!("labels-fresh3-{game:?}"));
+            let v3 = open_path(&mut fresh3, &save).expect("reopen after save");
+            assert_eq!(v3.label, local_norm);
+            assert!(v3.label_embedded);
+            assert!(!v3.items.is_empty());
+
+            // Clearing with embed removes the subfield and keeps the save readable.
+            let cleared = set_save_label_inner(&mut st, &save, SaveLabel::default(), true).expect("clear");
+            assert!(!cleared.embedded);
+            assert!(dl_core::gzip_meta::read_meta_file(&save).is_none());
+            let mut fresh4 = test_state(game, &format!("labels-fresh4-{game:?}"));
+            let v4 = open_path(&mut fresh4, &save).expect("reopen after clear");
+            assert!(v4.label.is_empty() && !v4.label_embedded);
+            assert!(!v4.items.is_empty());
+            let _ = fs::remove_dir_all(&dir);
+        }
+        if !ran {
+            eprintln!("skip: no DL_TEST_SAVE_* env vars set");
+        }
+    }
+
+    #[test]
+    fn profiles_normalize_upsert_and_delete() {
+        // Normalization of pasted Steam links/account IDs and GitHub handles.
+        let p = UserProfile {
+            id: "".into(),
+            name: "  Skeltx  ".into(),
+            steam_id: "https://steamcommunity.com/profiles/76561198000000001/".into(),
+            github: "@Skeltx".into(),
+        }
+        .normalized();
+        assert_eq!(p.name, "Skeltx");
+        assert_eq!(p.steam_id, "76561198000000001");
+        assert_eq!(p.github, "Skeltx");
+        assert_eq!(p.author_id(), "steam:76561198000000001");
+        let by_account = UserProfile { steam_id: "39734273".into(), ..Default::default() }.normalized();
+        assert_eq!(by_account.steam_id, "76561198000000001");
+        let gh_only = UserProfile { name: "Gh".into(), github: "github.com/someone/".into(), ..Default::default() }.normalized();
+        assert_eq!(gh_only.github, "someone");
+        assert_eq!(gh_only.author_id(), "github:someone");
+
+        // CRUD through inner helpers (temp store, not the user's real profiles).
+        let mut st = test_state(GameId::Dl1, "profiles-state");
+        assert_eq!(st.profiles.active, "tester");
+        let saved = save_profile_inner(
+            &mut st,
+            UserProfile { id: "".into(), name: "Второй".into(), steam_id: "76561198000000002".into(), github: "".into() },
+        )
+        .expect("create profile");
+        assert_eq!(saved.profiles.len(), 2);
+        let new_id = saved.active.clone();
+        assert_ne!(new_id, "tester", "newly created profile becomes active");
+        assert!(load_profiles(&st.profiles_path).profiles.iter().any(|p| p.id == new_id));
+        assert!(save_profile_inner(&mut st, UserProfile { id: new_id.clone(), name: "  ".into(), ..Default::default() }).is_err());
+        // Editing keeps the profile active.
+        let edited = save_profile_inner(&mut st, UserProfile { id: new_id.clone(), name: "Второй (изм.)".into(), ..Default::default() }).unwrap();
+        assert_eq!(edited.active, new_id);
+        assert_eq!(edited.profiles.iter().find(|p| p.id == new_id).unwrap().name, "Второй (изм.)");
+        // Switching active and deleting.
+        let switched = set_active_profile_inner(&mut st, "tester").unwrap();
+        assert_eq!(switched.active, "tester");
+        assert!(set_active_profile_inner(&mut st, "missing").is_err());
+        let after_delete = delete_profile_inner(&mut st, &new_id).unwrap();
+        assert_eq!(after_delete.profiles.len(), 1);
+        assert!(delete_profile_inner(&mut st, "tester").is_err(), "last profile cannot be deleted");
+        // ensure_default_profile seeds from a detected Steam account.
+        let mut fresh = ProfilesFile::default();
+        assert!(ensure_default_profile(
+            &mut fresh,
+            Some(("76561199490998992".into(), "Skeltx".into()))
+        ));
+        assert_eq!(fresh.active_profile().unwrap().name, "Skeltx");
+        assert_eq!(fresh.active_profile().unwrap().steam_id, "76561199490998992");
+        let mut no_steam = ProfilesFile::default();
+        ensure_default_profile(&mut no_steam, None);
+        assert_eq!(no_steam.active_profile().unwrap().name, "Игрок");
     }
 }

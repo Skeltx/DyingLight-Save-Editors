@@ -4,6 +4,7 @@
 
 use base64::Engine;
 use dl_core::{GameId, GameProfile};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +111,208 @@ pub fn steam_roots() -> Vec<PathBuf> {
         push_dir_unique(&mut roots, e);
     }
     roots
+}
+
+const STEAMID64_BASE: u64 = 76561197960265728;
+
+fn vdf_tokens(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\\' => match chars.next() {
+                    Some('n') => s.push('\n'),
+                    Some('t') => s.push('\t'),
+                    Some('"') => s.push('"'),
+                    Some('\\') => s.push('\\'),
+                    Some(other) => {
+                        s.push('\\');
+                        s.push(other);
+                    }
+                    None => break,
+                },
+                '"' => break,
+                other => s.push(other),
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn parse_loginusers_names(text: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let mut current: Option<String> = None;
+    for line in text.lines() {
+        let tokens = vdf_tokens(line);
+        if tokens.is_empty() {
+            continue;
+        }
+        if tokens.len() == 1 && tokens[0].len() >= 17 && tokens[0].chars().all(|c| c.is_ascii_digit()) {
+            if let Ok(sid) = tokens[0].parse::<u64>() {
+                current = sid.checked_sub(STEAMID64_BASE).map(|v| v.to_string());
+            }
+            continue;
+        }
+        if tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("PersonaName") {
+            if let Some(id) = &current {
+                let name = tokens[1].trim();
+                if !name.is_empty() {
+                    out.entry(id.clone()).or_insert_with(|| name.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_localconfig_persona(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let tokens = vdf_tokens(line);
+        if tokens.len() >= 2 && tokens[0].eq_ignore_ascii_case("PersonaName") {
+            let name = tokens[1].trim();
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Map Steam account ID (the numeric folder name under `userdata`) to the
+/// account's current persona/nickname. Reads only local Steam config files.
+pub fn steam_account_names(root: &Path) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let loginusers = root.join("config").join("loginusers.vdf");
+    if let Ok(text) = fs::read_to_string(&loginusers) {
+        out.extend(parse_loginusers_names(&text));
+    }
+    let userdata = root.join("userdata");
+    if let Ok(rd) = fs::read_dir(&userdata) {
+        for ent in rd.flatten() {
+            if !ent.path().is_dir() {
+                continue;
+            }
+            let id = ent.file_name().to_string_lossy().to_string();
+            if out.get(&id).map(|s| !s.is_empty()).unwrap_or(false) {
+                continue;
+            }
+            let lc = ent.path().join("config").join("localconfig.vdf");
+            if let Ok(text) = fs::read_to_string(&lc) {
+                if let Some(name) = parse_localconfig_persona(&text) {
+                    out.insert(id, name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Best local Steam account for the default editor profile: prefers the
+/// `MostRecent` account from `loginusers.vdf`, falls back to the first known
+/// account or the first `userdata` folder. Returns `(SteamID64, persona)`.
+pub fn steam_primary_profile() -> Option<(String, String)> {
+    for root in steam_roots() {
+        let names = steam_account_names(&root);
+        let loginusers = root.join("config").join("loginusers.vdf");
+        if let Ok(text) = fs::read_to_string(&loginusers) {
+            let mut entries: Vec<(String, Option<String>, bool)> = Vec::new();
+            let mut current: Option<usize> = None;
+            for line in text.lines() {
+                let tokens = vdf_tokens(line);
+                if tokens.is_empty() {
+                    continue;
+                }
+                if tokens.len() == 1 && tokens[0].len() >= 17 && tokens[0].chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(sid) = tokens[0].parse::<u64>() {
+                        if let Some(account) = sid.checked_sub(STEAMID64_BASE) {
+                            entries.push((account.to_string(), None, false));
+                            current = Some(entries.len() - 1);
+                        }
+                    }
+                    continue;
+                }
+                if tokens.len() >= 2 {
+                    let key = tokens[0].to_lowercase();
+                    let val = tokens[1].trim();
+                    if let Some(idx) = current {
+                        if key == "personaname" && !val.is_empty() {
+                            entries[idx].1 = Some(val.to_string());
+                        } else if key == "mostrecent" && val == "1" {
+                            entries[idx].2 = true;
+                        }
+                    }
+                }
+            }
+            let pick = entries
+                .iter()
+                .find(|(_, _, recent)| *recent)
+                .or_else(|| entries.iter().find(|(_, name, _)| name.is_some()))
+                .cloned();
+            if let Some((account, persona, _)) = pick {
+                let persona = persona
+                    .or_else(|| names.get(&account).cloned())
+                    .or_else(|| {
+                        fs::read_to_string(root.join("userdata").join(&account).join("config").join("localconfig.vdf"))
+                            .ok()
+                            .and_then(|t| parse_localconfig_persona(&t))
+                    })
+                    .unwrap_or_default();
+                if let Ok(sid) = account.parse::<u64>() {
+                    return Some(((sid + STEAMID64_BASE).to_string(), persona));
+                }
+            }
+        }
+        let userdata = root.join("userdata");
+        if let Ok(rd) = fs::read_dir(&userdata) {
+            let mut ids: Vec<String> = rd
+                .flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+                .collect();
+            ids.sort();
+            if let Some(id) = ids.first() {
+                if let Ok(account) = id.parse::<u64>() {
+                    let persona = names.get(id).cloned().unwrap_or_default();
+                    return Some(((account + STEAMID64_BASE).to_string(), persona));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// If a save path lives under `Steam\\userdata\\<account_id>\\...`, return the
+/// account ID and, when available, the Steam nickname.
+pub fn steam_owner_for_path(path: &Path) -> Option<(String, Option<String>)> {
+    let comps: Vec<_> = path.components().collect();
+    let idx = comps
+        .iter()
+        .position(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("userdata"))?;
+    let id = comps.get(idx + 1)?.as_os_str().to_string_lossy().to_string();
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let mut root = PathBuf::new();
+    for c in &comps[..idx] {
+        root.push(c.as_os_str());
+    }
+    let mut name = steam_account_names(&root).get(&id).cloned();
+    if name.is_none() {
+        for r in steam_roots() {
+            if let Some(n) = steam_account_names(&r).get(&id).cloned() {
+                name = Some(n);
+                break;
+            }
+        }
+    }
+    Some((id, name))
 }
 
 fn game_dir_for(profile: &GameProfile, lib: &Path) -> Option<(PathBuf, Option<String>)> {
@@ -458,4 +661,48 @@ pub fn file_version(path: &Path) -> Option<String> {
 #[cfg(not(windows))]
 pub fn file_version(_path: &Path) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_loginusers_persona_names() {
+        let vdf = r#"
+"users"
+{
+    "76561198000000001"
+    {
+        "AccountName"        "test_account"
+        "PersonaName"        "TestUser"
+        "MostRecent"         "1"
+    }
+    "76561198000000002"
+    {
+        "AccountName"        "other"
+        "PersonaName"        "OtherUser"
+    }
+}
+"#;
+        let map = parse_loginusers_names(vdf);
+        assert_eq!(map.get("39734273").map(String::as_str), Some("TestUser"));
+        assert_eq!(map.get("39734274").map(String::as_str), Some("OtherUser"));
+        assert_eq!(parse_localconfig_persona("\"friends\"\n{\n\t\"PersonaName\"\t\t\"Тестер\"\n}"), Some("Тестер".into()));
+    }
+
+    #[test]
+    fn resolves_steam_owner_from_userdata_path() {
+        let root = std::env::temp_dir().join(format!("dlfamily-detect-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let account = "39734273";
+        let cfg = root.join("userdata").join(account).join("config");
+        fs::create_dir_all(&cfg).unwrap();
+        fs::write(cfg.join("localconfig.vdf"), "\"UserLocalConfigStore\"\n{\n\"PersonaName\"\t\t\"TestNick\"\n}\n").unwrap();
+        let save = root.join("userdata").join(account).join("534380").join("remote").join("out").join("save").join("save_main_0.sav");
+        let owner = steam_owner_for_path(&save).expect("owner");
+        assert_eq!(owner.0, account);
+        assert_eq!(owner.1.as_deref(), Some("TestNick"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }
