@@ -1232,6 +1232,43 @@
     return { learned, total, pct: total ? Math.round((learned / total) * 100) : 0 };
   }
 
+  function dl1SetBranchCount(branchKey, count) {
+    if (readOnly()) return;
+    const branch = DL1_SKILL_TREES.find((b) => b.key === branchKey);
+    if (!branch) return;
+    const map = new Map((S.view.skills || []).map((s) => [s.name, s]));
+    const names = branch.nodes.map((n) => n.name);
+    if (branch.key === "survivor") for (const x of DL1_EXTRA_SKILLS) names.push(x.name);
+    const items = names.map((name) => map.get(name)).filter((s) => s && s.editable);
+    const target = Math.max(0, Math.min(items.length, Math.round(Number(count) || 0)));
+    const learned = items.filter((s) => dl1SkillPoints(s) > 0);
+    const unlearned = items.filter((s) => dl1SkillPoints(s) <= 0);
+    const keep = new Set();
+    if (target <= learned.length) {
+      for (const s of learned.slice(0, target)) keep.add(s.uid);
+      for (const s of learned) {
+        if (!keep.has(s.uid)) {
+          if (s.points === 0) skillDirty.delete(s.uid);
+          else skillDirty.set(s.uid, "0");
+        }
+      }
+    } else {
+      for (const s of learned) keep.add(s.uid);
+      for (const s of unlearned.slice(0, target - learned.length)) keep.add(s.uid);
+    }
+    for (const s of unlearned) {
+      if (keep.has(s.uid)) {
+        if (s.points === 1) skillDirty.delete(s.uid);
+        else skillDirty.set(s.uid, "1");
+      } else if (s.points === 0) {
+        skillDirty.delete(s.uid);
+      } else {
+        skillDirty.set(s.uid, "0");
+      }
+    }
+    render();
+  }
+
   function dl1SkillInput(s, extraClass = "") {
     return `<input class="input sk-lvl-input ${extraClass}" type="number" inputmode="numeric" min="0" max="65535" step="1" data-skill-uid="${esc(s.uid)}" data-original="${s.points}" value="${esc(dl1SkillValue(s))}" />`;
   }
@@ -1376,39 +1413,17 @@
     }
     html += `</div>`;
 
-    if (branch.key === "legend") {
-      html += `<div class="card">
-        <div class="card-head">
-          <div>
-            <h3 class="card-title"><span class="dot"></span>Пороги легенды</h3>
-            <p class="card-desc">Отметки 25…250 из сейва. Достигнутый порог: <b>${legendMax ? `${legendMax} / 250` : "—"}</b>.</p>
-          </div>
-          <span class="group-count">${thresholds.length} шт.</span>
-        </div>
-        ${
-          thresholds.length
-            ? `<div class="sk-thresholds">${thresholds
-                .map((s) => {
-                  const lvl = Number(s.name.replace(/\D+/g, ""));
-                  const learnedT = dl1SkillPoints(s) > 0;
-                  const dirtyT = skillDirty.has(s.uid);
-                  const rawT = dl1SkillValue(s);
-                  const validT = /^\d+$/.test(rawT) && Number(rawT) <= 65535;
-                  const editableT = s.editable && !readOnly();
-                  return `<div class="sk-threshold ${learnedT ? "learned" : ""} ${dirtyT ? "dirty" : ""} ${validT ? "" : "invalid"}" title="${esc(s.name)}">
-                    <div class="sk-threshold-top">
-                      <span class="sk-threshold-num">${lvl}</span>
-                      ${editableT ? dl1ToggleBtn(s, learnedT, "порог " + lvl) : ""}
-                    </div>
-                    <div class="sk-threshold-cap">ур. легенды</div>
-                    ${editableT ? dl1SkillInput(s) : `<div class="num">${s.points}</div>`}
-                  </div>`;
-                })
-                .join("")}</div>`
-            : `<div class="note">В этом сейве пороги легенды не найдены.</div>`
-        }
-      </div>`;
+    let countOptions = "";
+    for (let i = 0; i <= stats.total; i++) {
+      countOptions += `<option value="${i}" ${i === stats.learned ? "selected" : ""}>${i}</option>`;
     }
+    const countControl = readOnly()
+      ? `<span class="group-count">${stats.learned} / ${stats.total} изучено</span>`
+      : `<label class="sk-count" title="Сколько навыков в этой ветке изучено">
+          <span class="sk-count-label">Изучено</span>
+          <select class="input sk-count-select" data-skill-count="${branch.key}" aria-label="Количество изученных навыков в ветке ${esc(branch.label)}">${countOptions}</select>
+          <span class="sk-count-total">/ ${stats.total}</span>
+        </label>`;
 
     html += `<div class="card sk-tree-card">
       <div class="card-head">
@@ -1420,7 +1435,7 @@
               : "Расположение и связи как в игровом меню навыков: стрелки идут от изученных навыков к следующим. Кнопка ✓ переключает 0/1."
           }</p>
         </div>
-        <span class="group-count">${stats.learned} / ${stats.total} изучено</span>
+        ${countControl}
       </div>
       ${dl1TreeHtml(branch, map)}
     </div>`;
@@ -2900,6 +2915,8 @@
       S.il.cat = t.value;
       const list = $("#il-items");
       if (list) list.innerHTML = ilItemsHtml();
+    } else if (t.hasAttribute && t.hasAttribute("data-skill-count")) {
+      dl1SetBranchCount(t.dataset.skillCount, t.value);
     } else if (t.hasAttribute && t.hasAttribute("data-il-item")) {
       const uid = t.dataset.ilItem;
       if (t.checked) S.il.selected.add(uid);
