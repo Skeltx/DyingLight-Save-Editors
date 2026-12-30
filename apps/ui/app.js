@@ -44,6 +44,7 @@
     ilTok: 0,
     previewText: "",
     previewInfo: "",
+    skillBranch: "power",
     modal: null,
     confirmResolve: null,
     coverCandidates: [],
@@ -397,6 +398,7 @@
     try {
       const view = await invoke("open_save", { path });
       applyView(view, { newFile: true });
+      skillDirty.clear();
       S.tab = "overview";
       toast(`Сейв открыт: ${view.file_name}`, "ok");
       render();
@@ -1034,7 +1036,427 @@
   // Page: Skills
   // ---------------------------------------------------------------------
 
+  const DL1_SKILL_TREES = [
+    {
+      key: "power",
+      label: "Сила",
+      kind: "grid",
+      cols: 7,
+      rows: 6,
+      nodes: [
+        { name: "Health2", ru: "Здоровье II", col: 4, row: 3, reqs: ["combatprof1"], reqLevel: 7 },
+        { name: "Health1", ru: "Здоровье I", col: 3, row: 1, reqs: ["StunAttacks"], reqLevel: 4 },
+        { name: "Multithrow", ru: "Мультиброс", col: 4, row: 0, reqs: ["StunAttacks"], reqLevel: 3 },
+        { name: "Stunning", ru: "Оглушение", col: 2, row: 0, reqs: ["StunAttacks"], reqLevel: 3 },
+        { name: "combatprof1", ru: "Боевое мастерство I", col: 3, row: 2, reqLevel: 5, major: true },
+        { name: "WeaponProficiency", ru: "Владение оружием", col: 2, row: 2, reqs: ["combatprof1"], reqLevel: 6 },
+        { name: "Stomp", ru: "Топот", col: 3, row: 3, reqs: ["combatprof1"], reqLevel: 9 },
+        { name: "ChargeAttack", ru: "Атака с разбега", col: 4, row: 2, reqs: ["combatprof1"], reqLevel: 6 },
+        { name: "Overpowered2b", ru: "Сокрушающий удар", col: 1, row: 2, reqs: ["WeaponProficiency"], reqLevel: 8 },
+        { name: "ThrowableDamage", ru: "Урон метательного оружия", col: 5, row: 0, reqs: ["Multithrow"], reqLevel: 9 },
+        { name: "GroundPound2", ru: "Удар по земле II", col: 0, row: 3, reqs: ["DeathFromAbove"], reqLevel: 12 },
+        { name: "combatprof2", ru: "Боевое мастерство II", col: 3, row: 4, reqLevel: 12, major: true },
+        { name: "SpinAttack", ru: "Круговая атака", col: 5, row: 2, reqs: ["ChargeAttack"], reqLevel: 8 },
+        { name: "GroundPound", ru: "Удар по земле", col: 2, row: 3, reqs: ["combatprof1"], reqLevel: 7 },
+        { name: "Health3", ru: "Здоровье III", col: 2, row: 4, reqs: ["combatprof2"], reqLevel: 13 },
+        { name: "KillFrenzy", ru: "Жажда убийства", col: 0, row: 2, reqs: ["Overpowered2b"], reqLevel: 11 },
+        { name: "SilentKill", ru: "Бесшумное убийство", col: 4, row: 4, reqs: ["combatprof2"], reqLevel: 13 },
+        { name: "SpinAttack2", ru: "Круговая атака II", col: 6, row: 2, reqs: ["SpinAttack"], reqLevel: 11 },
+        { name: "StunAttacks", ru: "Оглушающие удары", col: 3, row: 0, reqLevel: 2, major: true },
+        { name: "Finisher", ru: "Добивание", col: 1, row: 0, reqs: ["Stunning"], reqLevel: 12 },
+        { name: "DeathFromAbove", ru: "Смерть свыше", col: 1, row: 3, reqs: ["GroundPound"], reqLevel: 10 },
+        { name: "UltimateFighter", ru: "Идеальный боец", col: 3, row: 5, reqs: ["combatprof2"], reqLevel: 24 },
+        { name: "WeaponThrow", ru: "Бросок оружия", col: 4, row: 1, reqs: ["StunAttacks"], reqLevel: 4 }
+      ],
+    },
+    {
+      key: "agility",
+      label: "Ловкость",
+      kind: "grid",
+      cols: 6,
+      rows: 6,
+      nodes: [
+        { name: "Dodge", ru: "Уклонение", col: 3, row: 0, reqLevel: 2, major: true },
+        { name: "FastBreak", ru: "Быстрый рывок", col: 2, row: 2, reqs: ["runningprof1"], reqLevel: 6 },
+        { name: "Slide", ru: "Подкат", col: 4, row: 0, reqs: ["Dodge"], reqLevel: 3 },
+        { name: "HealthRegen1", ru: "Регенерация здоровья I", col: 3, row: 1, reqs: ["Dodge"], reqLevel: 5 },
+        { name: "runningprof1", ru: "Бегун I", col: 3, row: 2, reqLevel: 5, major: true },
+        { name: "NageWaza", ru: "Броски", col: 2, row: 0, reqs: ["Dodge"], reqLevel: 3 },
+        { name: "SafeLanding", ru: "Безопасное приземление", col: 4, row: 2, reqs: ["runningprof1"], reqLevel: 6 },
+        { name: "Lookback", ru: "Взгляд назад", col: 4, row: 3, reqs: ["runningprof1"], reqLevel: 7 },
+        { name: "FastBreak2", ru: "Быстрый рывок II", col: 1, row: 2, reqs: ["FastBreak"], reqLevel: 9 },
+        { name: "Tackle", ru: "Толчок", col: 3, row: 3, reqs: ["runningprof1"], reqLevel: 10 },
+        { name: "LegBreaker", ru: "Перелом ног", col: 5, row: 0, reqs: ["Slide"], reqLevel: 6 },
+        { name: "NageWaza2", ru: "Броски II", col: 1, row: 0, reqs: ["NageWaza"], reqLevel: 9 },
+        { name: "runningprof2", ru: "Бегун II", col: 3, row: 4, reqLevel: 12, major: true },
+        { name: "SafeLanding2", ru: "Безопасное приземление II", col: 5, row: 2, reqs: ["SafeLanding"], reqLevel: 9 },
+        { name: "Tackle2", ru: "Толчок II", col: 2, row: 3, reqs: ["Tackle"], reqLevel: 11 },
+        { name: "DropKick2", ru: "Удар с ноги в прыжке II", col: 1, row: 1, reqs: ["DropKick"], reqLevel: 7 },
+        { name: "FastBreak3", ru: "Быстрый рывок III", col: 0, row: 2, reqs: ["FastBreak2"], reqLevel: 14 },
+        { name: "WallRun", ru: "Бег по стенам", col: 2, row: 4, reqs: ["runningprof2"], reqLevel: 13 },
+        { name: "DropKick", ru: "Удар с ноги в прыжке", col: 2, row: 1, reqs: ["Dodge"], reqLevel: 4 },
+        { name: "HealthRegen2", ru: "Регенерация здоровья II", col: 4, row: 4, reqs: ["runningprof2"], reqLevel: 13 },
+        { name: "UltimateRunner", ru: "Идеальный бегун", col: 3, row: 5, reqs: ["runningprof2"], reqLevel: 24 },
+        { name: "JumpOverZombie", ru: "Прыжок через зомби", col: 4, row: 1, reqs: ["Dodge"], reqLevel: 4 },
+        { name: "JumpOverZombie2", ru: "Прыжок через зомби II", col: 5, row: 1, reqs: ["JumpOverZombie"], reqLevel: 8 }
+      ],
+    },
+    {
+      key: "survivor",
+      label: "Выживание",
+      kind: "grid",
+      cols: 6,
+      rows: 6,
+      nodes: [
+        { name: "Survival101", ru: "Выживание 101", col: 3, row: 0, reqLevel: 2, major: true },
+        { name: "BackpackUpgrade2", ru: "Улучшение рюкзака II", col: 2, row: 0, reqs: ["Survival101"], reqLevel: 3 },
+        { name: "BlueprintsKnives", ru: "Чертежи ножей", col: 2, row: 1, reqs: ["Survival101"], reqLevel: 4 },
+        { name: "Potions", ru: "Зелья", col: 4, row: 0, reqs: ["Survival101"], reqLevel: 3 },
+        { name: "ShopDiscount1", ru: "Скидка у торговцев I", col: 3, row: 1, reqs: ["Survival101"], reqLevel: 4 },
+        { name: "StatusHook", ru: "Крюк", col: 3, row: 4, reqLevel: 12, major: true },
+        { name: "BackpackUpgrade3", ru: "Улучшение рюкзака III", col: 1, row: 0, reqs: ["BackpackUpgrade2"], reqLevel: 6 },
+        { name: "BlueprintsGrenades", ru: "Чертежи гранат", col: 1, row: 1, reqs: ["BlueprintsKnives"], reqLevel: 8 },
+        { name: "StatusTraps1", ru: "Ловушки I", col: 2, row: 2, reqs: ["craftingexpertise"], reqLevel: 7 },
+        { name: "ShopDiscount2", ru: "Скидка у торговцев II", col: 4, row: 1, reqs: ["ShopDiscount1"], reqLevel: 8 },
+        { name: "RepairLuck", ru: "Удача при ремонте", col: 4, row: 2, reqs: ["craftingexpertise"], reqLevel: 7 },
+        { name: "StatusCamouflage", ru: "Маскировка", col: 2, row: 3, reqs: ["craftingexpertise"], reqLevel: 9 },
+        { name: "BlueprintsFirecrackers", ru: "Чертежи петард", col: 0, row: 1, reqs: ["BlueprintsGrenades"], reqLevel: 11 },
+        { name: "StatusTraps2", ru: "Ловушки II", col: 1, row: 2, reqs: ["StatusTraps1"], reqLevel: 10 },
+        { name: "StatusShield", ru: "Щит", col: 3, row: 3, reqs: ["craftingexpertise"], reqLevel: 8 },
+        { name: "ShopDiscount3", ru: "Скидка у торговцев III", col: 5, row: 1, reqs: ["ShopDiscount2"], reqLevel: 11 },
+        { name: "NimbleHands", ru: "Ловкие руки", col: 5, row: 2, reqs: ["RepairLuck"], reqLevel: 10 },
+        { name: "craftingexpertise", ru: "Мастерство крафта", col: 3, row: 2, reqLevel: 5, major: true },
+        { name: "StatusShieldCrafting", ru: "Крафт щита", col: 4, row: 3, reqs: ["StatusShield"], reqLevel: 11 },
+        { name: "BoostsExtender", ru: "Продление усилителей", col: 5, row: 0, reqs: ["Potions"], reqLevel: 6 },
+        { name: "ElementalCrit", ru: "Стихийный крит", col: 4, row: 4, reqs: ["StatusHook"], reqLevel: 13 },
+        { name: "StatusCamouflage2", ru: "Маскировка II", col: 1, row: 3, reqs: ["StatusCamouflage"], reqLevel: 12 },
+        { name: "CraftingMaster", ru: "Мастер крафта", col: 2, row: 4, reqs: ["StatusHook"], reqLevel: 14 },
+        { name: "UltimateSurvivor", ru: "Идеальный выживший", col: 3, row: 5, reqs: ["StatusHook"], reqLevel: 25 }
+      ],
+    },
+    {
+      key: "buggy",
+      label: "Багги",
+      kind: "grid",
+      cols: 6,
+      rows: 6,
+      nodes: [
+        { name: "CarParts1", ru: "Запчасти для багги I", col: 3, row: 0, reqLevel: 2, major: true },
+        { name: "CarNitro1", ru: "Нитро I", col: 2, row: 0, reqs: ["CarParts1"], reqLevel: 3 },
+        { name: "CarNitro2", ru: "Нитро II", col: 1, row: 0, reqs: ["CarNitro1"], reqLevel: 5 },
+        { name: "CarAlarm", ru: "Сигнализация багги", col: 4, row: 0, reqs: ["CarParts1"], reqLevel: 3 },
+        { name: "CarRemoteControl", ru: "Дистанционное управление", col: 5, row: 0, reqs: ["CarAlarm"], reqLevel: 5 },
+        { name: "CarCage1", ru: "Каркас багги I", col: 2, row: 1, reqs: ["CarParts1"], reqLevel: 4 },
+        { name: "CarCage2", ru: "Каркас багги II", col: 1, row: 1, reqs: ["CarCage1"], reqLevel: 6 },
+        { name: "CarCage3", ru: "Каркас багги III", col: 0, row: 1, reqs: ["CarCage2"], reqLevel: 10 },
+        { name: "CarParts2", ru: "Запчасти для багги II", col: 3, row: 1, reqs: ["CarParts1"], reqLevel: 3 },
+        { name: "CarMineLauncher", ru: "Миномёт", col: 4, row: 1, reqs: ["CarParts1"], reqLevel: 4 },
+        { name: "CarParts3", ru: "Запчасти для багги III", col: 3, row: 2, reqs: ["CarParts2"], reqLevel: 5, major: true },
+        { name: "CarRammingBar1", ru: "Тараны I", col: 2, row: 2, reqs: ["CarParts3"], reqLevel: 6 },
+        { name: "CarRammingBar2", ru: "Тараны II", col: 1, row: 2, reqs: ["CarRammingBar1"], reqLevel: 10 },
+        { name: "CarUVLights1", ru: "УФ-фары I", col: 4, row: 2, reqs: ["CarParts3"], reqLevel: 6 },
+        { name: "CarUVLights2", ru: "УФ-фары II", col: 5, row: 2, reqs: ["CarUVLights1"], reqLevel: 10 },
+        { name: "CarFuelTank1", ru: "Топливный бак I", col: 2, row: 3, reqs: ["CarParts3"], reqLevel: 7 },
+        { name: "CarFuelTank2", ru: "Топливный бак II", col: 1, row: 3, reqs: ["CarFuelTank1"], reqLevel: 10 },
+        { name: "CarSuspension", ru: "Подвеска", col: 3, row: 3, reqs: ["CarParts3"], reqLevel: 6 },
+        { name: "CarRepair1", ru: "Ремонт багги I", col: 4, row: 3, reqs: ["CarParts3"], reqLevel: 7 },
+        { name: "CarParts4", ru: "Запчасти для багги IV", col: 3, row: 4, reqs: ["CarParts3"], reqLevel: 8, major: true },
+        { name: "CarElectricCage", ru: "Электрическая клетка", col: 2, row: 4, reqs: ["CarParts4"], reqLevel: 9 },
+        { name: "CarFlamethrower", ru: "Огнемёт", col: 4, row: 4, reqs: ["CarParts4"], reqLevel: 9 },
+        { name: "CarParts5", ru: "Запчасти для багги V", col: 3, row: 5, reqs: ["CarParts4"], reqLevel: 12 }
+      ],
+    },
+    {
+      key: "legend",
+      label: "Легенда",
+      kind: "legend",
+      cols: 2,
+      rows: 5,
+      nodes: [
+        { name: "LegendSkill_UnarmedDamage", ru: "Урон без оружия", col: 0, row: 0, maxLevel: 25 },
+        { name: "LegendSkill_OneHandedDamage", ru: "Урон одноручным оружием", col: 0, row: 1, maxLevel: 25 },
+        { name: "LegendSkill_TwoHandedDamage", ru: "Урон двуручным оружием", col: 0, row: 2, maxLevel: 25 },
+        { name: "LegendSkill_FirearmsDamage", ru: "Урон огнестрелом", col: 0, row: 3, maxLevel: 25 },
+        { name: "LegendSkill_BowDamage", ru: "Урон из лука", col: 0, row: 4, maxLevel: 25 },
+        { name: "LegendSkill_ThrowingDamage", ru: "Урон метательным оружием", col: 1, row: 0, maxLevel: 25 },
+        { name: "LegendSkill_MaxStamina", ru: "Макс. выносливость", col: 1, row: 1, maxLevel: 25 },
+        { name: "LegendSkill_MaxHealth", ru: "Макс. здоровье", col: 1, row: 2, maxLevel: 25 },
+        { name: "LegendSkill_HealthRegeneration", ru: "Регенерация здоровья", col: 1, row: 3, maxLevel: 25 },
+        { name: "LegendSkill_HealingEfficiency", ru: "Эффективность лечения", col: 1, row: 4, maxLevel: 25 }
+      ],
+    },
+  ];
+
+  const DL1_EXTRA_SKILLS = [
+    { name: "AutoSkill_ReputationLevel2", ru: "Автонавык: репутация 2", branch: "survivor" },
+    { name: "AutoSkill_ReputationLevel3", ru: "Автонавык: репутация 3", branch: "survivor" },
+    { name: "AutoSkill_ReputationLevel4", ru: "Автонавык: репутация 4", branch: "survivor" }
+  ];
+
+  const DL1_KNOWN_SKILLS = new Set([...DL1_SKILL_TREES.flatMap((b) => b.nodes.map((n) => n.name)), ...DL1_EXTRA_SKILLS.map((n) => n.name)]);
+
   const skillDirty = new Map();
+  const DL1_BRANCH_ICONS = { power: "⚔", agility: "➤", survivor: "✚", buggy: "⚙", legend: "★" };
+  const DL1_INFO = new Map();
+  for (const b of DL1_SKILL_TREES) for (const n of b.nodes) DL1_INFO.set(n.name, { ru: n.ru, branch: b.key });
+  for (const x of DL1_EXTRA_SKILLS) DL1_INFO.set(x.name, { ru: x.ru, branch: x.branch });
+
+  function dl1SkillValue(s) {
+    if (skillDirty.has(s.uid)) return skillDirty.get(s.uid);
+    return String(s.points);
+  }
+
+  function dl1SkillPoints(s) {
+    if (!s) return 0;
+    if (skillDirty.has(s.uid)) {
+      const v = skillDirty.get(s.uid);
+      return /^\d+$/.test(v) ? Number(v) : 0;
+    }
+    return s.points;
+  }
+
+  function dl1BranchStats(branch, map) {
+    let total = branch.nodes.length;
+    let learned = 0;
+    for (const n of branch.nodes) {
+      const s = map.get(n.name);
+      if (s && dl1SkillPoints(s) > 0) learned++;
+    }
+    if (branch.key === "survivor") {
+      for (const x of DL1_EXTRA_SKILLS) {
+        total++;
+        const s = map.get(x.name);
+        if (s && dl1SkillPoints(s) > 0) learned++;
+      }
+    }
+    return { learned, total, pct: total ? Math.round((learned / total) * 100) : 0 };
+  }
+
+  function dl1SkillInput(s, extraClass = "") {
+    return `<input class="input sk-lvl-input ${extraClass}" type="number" inputmode="numeric" min="0" max="65535" step="1" data-skill-uid="${esc(s.uid)}" data-original="${s.points}" value="${esc(dl1SkillValue(s))}" />`;
+  }
+
+  function dl1ToggleBtn(s, learned, label = "") {
+    return `<button class="sk-toggle ${learned ? "on" : ""}" data-action="skill-toggle" data-uid="${esc(s.uid)}" title="${learned ? "Сбросить в 0" : "Установить 1"}" aria-label="Переключить ${esc(label || "навык")}">${learned ? "✓" : "○"}</button>`;
+  }
+
+  function dl1SpecialRow(s, displayName, sub, toggle) {
+    const pts = dl1SkillPoints(s);
+    const learned = pts > 0;
+    const dirty = skillDirty.has(s.uid);
+    const raw = dl1SkillValue(s);
+    const valid = /^\d+$/.test(raw) && Number(raw) <= 65535;
+    const editable = s.editable && !readOnly();
+    return `<div class="sk-special-row ${learned ? "learned" : ""} ${dirty ? "dirty" : ""} ${valid ? "" : "invalid"}" title="${esc(s.name)}">
+      <div class="sk-special-name">${esc(displayName)}${sub ? `<span class="sk-special-sub">${esc(sub)}</span>` : ""}</div>
+      <div class="sk-special-edit">
+        ${
+          editable
+            ? `<span class="sk-node-lvl-cap">ур.</span>${dl1SkillInput(s)}${toggle ? dl1ToggleBtn(s, learned, displayName) : ""}`
+            : `<div class="num">${s.points}</div><span class="sk-missing">только просмотр</span>`
+        }
+      </div>
+    </div>`;
+  }
+
+  function dl1TreeHtml(branch, map) {
+    const P = 18, W = 134, H = 98, GX = 14, GY = 12;
+    const stepX = W + GX, stepY = H + GY;
+    const width = P * 2 + branch.cols * W + (branch.cols - 1) * GX;
+    const height = P * 2 + branch.rows * H + (branch.rows - 1) * GY;
+    const pos = new Map();
+    for (const n of branch.nodes) {
+      const x = P + n.col * stepX;
+      const y = P + n.row * stepY;
+      pos.set(n.name, { x, y, cx: x + W / 2, cy: y + H / 2 });
+    }
+    const clip = (cx, cy, dx, dy) => {
+      if (!dx && !dy) return [cx, cy];
+      const sc = Math.min(dx ? W / 2 / Math.abs(dx) : Infinity, dy ? H / 2 / Math.abs(dy) : Infinity);
+      return [cx + dx * sc, cy + dy * sc];
+    };
+    let edges = "";
+    for (const n of branch.nodes) {
+      const to = pos.get(n.name);
+      for (const r of n.reqs || []) {
+        const from = pos.get(r);
+        if (!from) continue;
+        const dx = to.cx - from.cx;
+        const dy = to.cy - from.cy;
+        const len = Math.hypot(dx, dy) || 1;
+        const p1 = clip(from.cx, from.cy, dx, dy);
+        const p2 = clip(to.cx, to.cy, -dx, -dy);
+        const tx = p2[0] - (dx / len) * 4;
+        const ty = p2[1] - (dy / len) * 4;
+        const active = dl1SkillPoints(map.get(n.name)) > 0 && dl1SkillPoints(map.get(r)) > 0;
+        edges += `<line x1="${p1[0].toFixed(1)}" y1="${p1[1].toFixed(1)}" x2="${tx.toFixed(1)}" y2="${ty.toFixed(1)}" class="sk-edge ${active ? "active" : ""}" marker-end="url(#${active ? "sk-arrow-on" : "sk-arrow"})" />`;
+      }
+    }
+    let nodes = "";
+    for (const n of branch.nodes) {
+      const s = map.get(n.name);
+      const p = pos.get(n.name);
+      const pts = s ? dl1SkillPoints(s) : 0;
+      const learned = pts > 0;
+      const raw = s ? dl1SkillValue(s) : "";
+      const dirty = !!(s && skillDirty.has(s.uid));
+      const valid = !s || (/^\d+$/.test(raw) && Number(raw) <= 65535);
+      const editable = !!(s && s.editable && !readOnly());
+      const toggle = n.maxLevel == null || n.maxLevel <= 1;
+      const reqNames = (n.reqs || []).map((r) => (DL1_INFO.get(r) ? DL1_INFO.get(r).ru : r));
+      const tip = [
+        `${n.ru} (${n.name})`,
+        reqNames.length ? `Требует: ${reqNames.join(", ")}` : "",
+        n.reqLevel ? `Уровень ветки: ${n.reqLevel}` : "",
+        n.maxLevel && n.maxLevel > 1 ? `Максимальный уровень: ${n.maxLevel}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const reqLabel = n.reqLevel ? `<span class="sk-node-req" title="Требуемый уровень ветки: ${n.reqLevel}">с ${n.reqLevel} ур.</span>` : "";
+      const maxLabel = n.maxLevel && n.maxLevel > 1 ? `<span class="sk-node-max" title="Максимальный уровень">до ${n.maxLevel}</span>` : "";
+      nodes += `<div class="sk-node ${learned ? "learned" : ""} ${n.major ? "major" : ""} ${s ? "" : "missing"} ${dirty ? "dirty" : ""} ${valid ? "" : "invalid"}" style="left:${p.x}px;top:${p.y}px;width:${W}px;height:${H}px" title="${esc(tip)}">
+        <div class="sk-node-top">${reqLabel}${maxLabel}<span class="sk-node-state">${s ? (learned ? "изучен" : "не изучен") : "нет в сейве"}</span></div>
+        <div class="sk-node-name">${esc(n.ru)}</div>
+        <div class="sk-node-edit">${
+          !s
+            ? `<span class="sk-missing">—</span>`
+            : editable
+              ? `<span class="sk-node-lvl-cap">ур.</span>${dl1SkillInput(s)}${toggle ? dl1ToggleBtn(s, learned, n.ru) : ""}`
+              : `<span class="num">${s.points}</span><span class="sk-missing">только просмотр</span>`
+        }</div>
+      </div>`;
+    }
+    return `<div class="sk-tree-scroll"><div class="sk-tree" style="width:${width}px;height:${height}px">
+      <svg class="sk-edges" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">
+        <defs>
+          <marker id="sk-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="rgba(255,255,255,0.28)"/></marker>
+          <marker id="sk-arrow-on" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#dd8b1b"/></marker>
+        </defs>
+        ${edges}
+      </svg>
+      ${nodes}
+    </div></div>`;
+  }
+
+  function dl1SkillsBody(skills) {
+    const map = new Map(skills.map((s) => [s.name, s]));
+    const base = skills.filter((s) => !/^(AutoSkill_LegendLevel|LegendSkill_)/.test(s.name));
+    const learned = base.filter((s) => dl1SkillPoints(s) > 0).length;
+    const thresholds = skills
+      .filter((s) => /^AutoSkill_LegendLevel\d+$/.test(s.name))
+      .sort((a, b) => Number(a.name.replace(/\D+/g, "")) - Number(b.name.replace(/\D+/g, "")));
+    const legendMax = thresholds.reduce((m, s) => {
+      const n = Number(s.name.replace(/\D+/g, ""));
+      return dl1SkillPoints(s) > 0 ? Math.max(m, n) : m;
+    }, 0);
+    const legendCount = skills.filter((s) => /^LegendSkill_/.test(s.name) && dl1SkillPoints(s) > 0).length;
+
+    if (!S.skillBranch || !DL1_SKILL_TREES.some((b) => b.key === S.skillBranch)) S.skillBranch = DL1_SKILL_TREES[0].key;
+    const branch = DL1_SKILL_TREES.find((b) => b.key === S.skillBranch);
+    const stats = dl1BranchStats(branch, map);
+
+    const mapped = new Set();
+    for (const b of DL1_SKILL_TREES) for (const n of b.nodes) mapped.add(n.name);
+    for (const x of DL1_EXTRA_SKILLS) mapped.add(x.name);
+    for (const t of thresholds) mapped.add(t.name);
+    const unknown = skills.filter((s) => !mapped.has(s.name));
+
+    let html = `<div class="sk-tabs" role="tablist" aria-label="Ветки навыков">`;
+    for (const b of DL1_SKILL_TREES) {
+      const st = dl1BranchStats(b, map);
+      const active = b.key === branch.key;
+      html += `<button class="sk-tab ${active ? "active" : ""}" role="tab" aria-selected="${active ? "true" : "false"}" data-action="skill-branch" data-branch="${b.key}">
+        <span class="sk-tab-ico">${DL1_BRANCH_ICONS[b.key] || "◆"}</span>
+        <span class="sk-tab-body">
+          <span class="sk-tab-name">${esc(b.label)}</span>
+          <span class="sk-tab-meta">${st.learned} / ${st.total} · ${st.pct}%</span>
+          <span class="sk-tab-bar"><i style="width:${st.pct}%"></i></span>
+        </span>
+      </button>`;
+    }
+    html += `</div>`;
+
+    if (branch.key === "legend") {
+      html += `<div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Пороги легенды</h3>
+            <p class="card-desc">Отметки 25…250 из сейва. Достигнутый порог: <b>${legendMax ? `${legendMax} / 250` : "—"}</b>.</p>
+          </div>
+          <span class="group-count">${thresholds.length} шт.</span>
+        </div>
+        ${
+          thresholds.length
+            ? `<div class="sk-thresholds">${thresholds
+                .map((s) => {
+                  const lvl = Number(s.name.replace(/\D+/g, ""));
+                  const learnedT = dl1SkillPoints(s) > 0;
+                  const dirtyT = skillDirty.has(s.uid);
+                  const rawT = dl1SkillValue(s);
+                  const validT = /^\d+$/.test(rawT) && Number(rawT) <= 65535;
+                  const editableT = s.editable && !readOnly();
+                  return `<div class="sk-threshold ${learnedT ? "learned" : ""} ${dirtyT ? "dirty" : ""} ${validT ? "" : "invalid"}" title="${esc(s.name)}">
+                    <div class="sk-threshold-top">
+                      <span class="sk-threshold-num">${lvl}</span>
+                      ${editableT ? dl1ToggleBtn(s, learnedT, "порог " + lvl) : ""}
+                    </div>
+                    <div class="sk-threshold-cap">ур. легенды</div>
+                    ${editableT ? dl1SkillInput(s) : `<div class="num">${s.points}</div>`}
+                  </div>`;
+                })
+                .join("")}</div>`
+            : `<div class="note">В этом сейве пороги легенды не найдены.</div>`
+        }
+      </div>`;
+    }
+
+    html += `<div class="card sk-tree-card">
+      <div class="card-head">
+        <div>
+          <h3 class="card-title"><span class="dot"></span>Ветка «${esc(branch.label)}»</h3>
+          <p class="card-desc">${
+            branch.kind === "legend"
+              ? "Легендарные навыки: уровень 0…25. Число можно ввести вручную; изменения попадут в сейв после применения."
+              : "Расположение и связи как в игровом меню навыков: стрелки идут от изученных навыков к следующим. Кнопка ✓ переключает 0/1."
+          }</p>
+        </div>
+        <span class="group-count">${stats.learned} / ${stats.total} изучено</span>
+      </div>
+      ${dl1TreeHtml(branch, map)}
+    </div>`;
+
+    if (branch.key === "survivor") {
+      html += `<div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Дополнительно</h3><span class="group-count">${DL1_EXTRA_SKILLS.length} шт.</span></div>
+        <div class="sk-special-list">${DL1_EXTRA_SKILLS.map((x) => {
+          const s = map.get(x.name);
+          return s ? dl1SpecialRow(s, x.ru, x.name, true) : "";
+        }).join("")}</div>
+      </div>`;
+    }
+
+    if (unknown.length) {
+      html += `<div class="card">
+        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Навыки вне дерева</h3><span class="group-count">${unknown.length} шт.</span></div>
+        <div class="sk-special-list">${unknown.map((s) => dl1SpecialRow(s, s.display_name || s.name, s.display_name !== s.name ? s.name : "", false)).join("")}</div>
+      </div>`;
+    }
+
+    html += `<div class="card">
+      <div class="card-head">
+        <div>
+          <h3 class="card-title"><span class="dot"></span>Уровень и легенда</h3>
+          <p class="card-desc">DL1 хранит уровни отдельных навыков (1 — обычный навык изучен) и пороги легенды 25…250. Точный уровень легенды между порогами в сейве не хранится.</p>
+        </div>
+      </div>
+      <div class="skill-summary">
+        <div class="skill-stat"><div class="skill-stat-value">${learned} / ${base.length}</div><div class="skill-stat-label">Навыков изучено</div></div>
+        <div class="skill-stat"><div class="skill-stat-value">${legendMax ? `${legendMax} / 250` : "—"}</div><div class="skill-stat-label">Достигнутый порог легенды</div></div>
+        <div class="skill-stat"><div class="skill-stat-value">${legendCount} / 10</div><div class="skill-stat-label">Легендарных навыков прокачано</div></div>
+      </div>
+    </div>`;
+    return html;
+  }
 
   function pageSkills() {
     if (!saveOpen()) {
@@ -1054,67 +1476,70 @@
     }
     let body = "";
     if (S.game === "dl1") {
-      const base = skills.filter((s) => !/^(AutoSkill_LegendLevel|LegendSkill_)/.test(s.name));
-      const learned = base.filter((s) => s.points > 0).length;
-      const thresholds = skills
-        .map((s) => {
-          const m = /^AutoSkill_LegendLevel(\d+)$/.exec(s.name);
-          return m && s.points > 0 ? Number(m[1]) : 0;
-        })
-        .filter((n) => n > 0);
-      const legendMax = thresholds.length ? Math.max(...thresholds) : 0;
-      const legendCount = skills.filter((s) => /^LegendSkill_/.test(s.name) && s.points > 0).length;
-      body += `<div class="card">
-        <div class="card-head">
-          <div>
-            <h3 class="card-title"><span class="dot"></span>Уровень и легенда</h3>
-            <p class="card-desc">DL1 хранит уровни отдельных навыков (1 — обычный навык изучен) и пороги легенды 25…250. Точный уровень легенды между порогами в сейве не хранится.</p>
-          </div>
-        </div>
-        <div class="skill-summary">
-          <div class="skill-stat"><div class="skill-stat-value">${learned} / ${base.length}</div><div class="skill-stat-label">Навыков изучено</div></div>
-          <div class="skill-stat"><div class="skill-stat-value">${legendMax ? `${legendMax} / 250` : "—"}</div><div class="skill-stat-label">Достигнутый порог легенды</div></div>
-          <div class="skill-stat"><div class="skill-stat-value">${legendCount} / 10</div><div class="skill-stat-label">Легендарных навыков прокачано</div></div>
-        </div>
-      </div>`;
-    }
-    for (const [label, arr] of groups) {
-      body += `<div class="card"><div class="card-head"><h3 class="card-title"><span class="dot"></span>${esc(label)}</h3><span class="group-count">${arr.length} шт.</span></div>`;
-      body += arr
-        .map(
-          (s) => `<div class="skill-row">
-            <div style="min-width:0">
-              <div class="skill-name" title="${esc(s.name)}">${esc(s.display_name)}</div>
-              ${S.game === "dl1" ? "" : s.display_name !== s.name ? `<div class="skill-id">${esc(s.name)}</div>` : ""}
-            </div>
-            ${
-              s.editable && !readOnly()
-                ? `<input class="input sm" type="number" min="0" max="65535" step="1" data-skill-uid="${esc(s.uid)}" data-original="${s.points}" value="${s.points}" />
-                   <span class="muted" style="font-size:12px">${S.game === "dl1" ? "уровень" : "очков (u16)"}</span>`
-                : `<div class="num">${s.points}</div><span class="muted" style="font-size:12px">только просмотр</span>`
-            }
-          </div>`
-        )
-        .join("");
-      body += `</div>`;
+      body = dl1SkillsBody(skills);
+    } else {
+      for (const [label, arr] of groups) {
+        body += `<div class="card"><div class="card-head"><h3 class="card-title"><span class="dot"></span>${esc(label)}</h3><span class="group-count">${arr.length} шт.</span></div>`;
+        body += arr
+          .map(
+            (s) => `<div class="skill-row">
+              <div style="min-width:0">
+                <div class="skill-name" title="${esc(s.name)}">${esc(s.display_name)}</div>
+                ${s.display_name !== s.name ? `<div class="skill-id">${esc(s.name)}</div>` : ""}
+              </div>
+              ${
+                s.editable && !readOnly()
+                  ? `<input class="input sm" type="number" min="0" max="65535" step="1" data-skill-uid="${esc(s.uid)}" data-original="${s.points}" value="${s.points}" />
+                     <span class="muted" style="font-size:12px">очков (u16)</span>`
+                  : `<div class="num">${s.points}</div><span class="muted" style="font-size:12px">только просмотр</span>`
+              }
+            </div>`
+          )
+          .join("");
+        body += `</div>`;
+      }
     }
     const note =
       S.game === "dl1"
-        ? `<div class="note info">Уровень навыка DL1 — целое число 0…65535: 1 у обычного изученного навыка, у легендарных навыков — уровень прокачки. После «Применить изменения» сохраните сейв, чтобы записать значения в файл.</div>`
+        ? `<div class="note info">Уровень навыка DL1 — целое число 0…65535: 1 у обычного изученного навыка, у легендарных навыков — уровень прокачки. Кнопка ✓ быстро ставит 0/1 у обычных навыков. После «Применить изменения» сохраните сейв, чтобы записать значения в файл.</div>`
         : `<div class="note info">Очки навыков меняются в пределах u16 (0–65535). После применения изменения попадут в память редактора — сохраните сейв, чтобы записать их.</div>`;
     const dirtyCount = skillDirty.size;
     return `
       <div class="page-head">
         <div>
           <h1 class="page-title">Навыки</h1>
-          <div class="page-sub">Базовые и легендарные навыки из сейва. Значения применяются только после нажатия «Применить изменения».</div>
+          <div class="page-sub">${
+            S.game === "dl1"
+              ? "Ветки как в игровом меню: Сила, Ловкость, Выживание, Багги и Легенда. Изменения применяются кнопкой «Применить изменения»."
+              : "Базовые и легендарные навыки из сейва. Значения применяются только после нажатия «Применить изменения»."
+          }</div>
         </div>
         <div class="page-actions">
           <button class="btn primary" data-action="apply-skills" ${dirtyCount === 0 || readOnly() ? "disabled" : ""}>Применить изменения (${dirtyCount})</button>
         </div>
       </div>
-      ${note}
-      ${body}`;
+      ${S.game === "dl1" ? `${body}${note}` : `${note}${body}`}`;
+  }
+
+  function skillNodeVisual(input) {
+    const raw = input.value.trim();
+    const valid = /^\d+$/.test(raw) && Number(raw) <= 65535;
+    const learned = valid && Number(raw) > 0;
+    const dirty = raw !== input.dataset.original;
+    const card = input.closest(".sk-node, .sk-threshold, .sk-special-row");
+    if (card) {
+      card.classList.toggle("learned", learned);
+      card.classList.toggle("dirty", dirty);
+      card.classList.toggle("invalid", !valid);
+      const state = card.querySelector(".sk-node-state");
+      if (state) state.textContent = learned ? "изучен" : "не изучен";
+      const toggle = card.querySelector(".sk-toggle");
+      if (toggle) {
+        toggle.classList.toggle("on", learned);
+        toggle.textContent = learned ? "✓" : "○";
+        toggle.title = learned ? "Сбросить в 0" : "Установить 1";
+      }
+    }
   }
 
   function collectSkillInput(input) {
@@ -1122,6 +1547,7 @@
     const orig = input.dataset.original;
     if (input.value.trim() === orig) skillDirty.delete(uid);
     else skillDirty.set(uid, input.value.trim());
+    skillNodeVisual(input);
     const btn = $('[data-action="apply-skills"]');
     if (btn) {
       btn.disabled = skillDirty.size === 0 || readOnly();
@@ -2244,6 +2670,7 @@
         try {
           await invoke("close_save");
         } catch (_) {}
+        skillDirty.clear();
         applyView(null);
         S.tab = "overview";
         render();
@@ -2290,6 +2717,19 @@
       case "apply-skills":
         await applySkills();
         break;
+      case "skill-branch":
+        S.skillBranch = target.dataset.branch || "power";
+        render();
+        break;
+      case "skill-toggle": {
+        const uid = target.dataset.uid;
+        const input = Array.from(document.querySelectorAll("input[data-skill-uid]")).find((el) => el.dataset.skillUid === uid);
+        if (!input) break;
+        const cur = Number(input.value.trim());
+        input.value = cur > 0 ? "0" : "1";
+        collectSkillInput(input);
+        break;
+      }
       case "save-preset":
         await savePreset(false);
         break;
@@ -2504,6 +2944,10 @@
   document.addEventListener("input", onInput);
   document.addEventListener("change", onChange);
   document.addEventListener("keydown", onKeydown);
+  document.addEventListener("focusin", (e) => {
+    const t = e.target;
+    if (t && t.matches && t.matches("input[data-skill-uid]")) t.select();
+  });
 
   window.addEventListener("DOMContentLoaded", () => {
     const openBtn = $("#btn-open");

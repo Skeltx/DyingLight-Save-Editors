@@ -4,14 +4,14 @@ All notable changes to this project are documented in this file. The format is b
 
 [Русский](CHANGELOG.md) | **English**
 
-## [0.1.0-alpha] — 2026-12-29
+## [0.1.0-alpha] — 2026-12-30
 
 The first public alpha. Three standalone editors for Windows: Dying Light, Dying Light 2: Stay Human and Dying Light: The Beast.
 
 ### Added
 
 - **Three separate applications** (Rust + Tauri 2) sharing one core and frontend, but with their own name, icon, window, theme, data folder and backup folder.
-- **DL1 editor:** inventory, equipment, quick slots and storage — quantity, condition, repairs, numeric ID and internal item name; duplicate and delete items; player fields (health, fury, inventory/storage cash, days elapsed, time of day); skill editing by level (Russian skill names, groups “Power”, “Agility”, “Survivor”, “Buggy” and “Legend”, legend threshold and legendary skills, matching skill buff sync).
+- **DL1 editor:** inventory, equipment, quick slots and storage — quantity, condition, repairs, numeric ID and internal item name; duplicate and delete items; player fields (health, fury, inventory/storage cash, days elapsed, time of day); skill editing as an in-game-style tree with switchable “Power”, “Agility”, “Survivor”, “Buggy” and “Legend” branches, connections and requirements, Russian names, a quick 0/1 toggle, a 0…65535 level field, legend thresholds and legendary skills, matching skill buff sync.
 - **DL2 / The Beast editor:** items in fixed slots — ID, level, seed, amount, durability; slot deletion with save integrity verification; base and legendary skill point editing.
 - **Item List:** choose items and fields of the open save, Russian and English, two text formats (blocks of `Field: value` or one line per item), UTF-8 with BOM export, also available in read-only mode.
 - **Presets** `.dlpreset.json`: a snapshot of item stats and applying it to a save of the same game; presets from another game are blocked.
