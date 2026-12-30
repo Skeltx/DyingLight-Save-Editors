@@ -16,7 +16,7 @@ Three **standalone save editors** for Windows (Rust + Tauri 2) sharing one core 
 
 Each editor opens saves of its own game, edits items and skills, exports an **Item List** to `.txt`, and works with **presets** and **backups**. The distribution does not include saves, `.rpack` files, extracted icons, covers, localization tables or any other files from Techland games.
 
-> **Alpha status `v0.1.0-alpha`.** The editors build and pass tests on copies of real saves (open → edit → save → reopen). Loading edited copies in the game itself has not been automated — always test a copy in game before relying on it.
+> **Alpha status `v0.1.1-alpha`.** The editors build and pass tests on copies of real saves (open → edit → save → reopen). Loading edited copies in the game itself has not been automated — always test a copy in game before relying on it.
 
 ## Download
 
@@ -24,13 +24,13 @@ Ready builds are on the **[Releases](https://github.com/Skeltx/DyingLight-Save-E
 
 | Editor | Supported version | Archive |
 |---|---|---|
-| Dying Light | 1.55.0 · Steam build 24076292 | [DyingLight1_SaveEditor_v0.1.0-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLight1_SaveEditor_v0.1.0-alpha.zip) |
-| Dying Light 2: Stay Human | 1.31.0 · `Patch31_v142` · Steam build 27228168 | [DyingLight2_SaveEditor_v0.1.0-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLight2_SaveEditor_v0.1.0-alpha.zip) |
-| Dying Light: The Beast | 1.8.1 · `DLTB_Patch07_v220` · Steam build 26402545 | [DyingLightTheBeast_SaveEditor_v0.1.0-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLightTheBeast_SaveEditor_v0.1.0-alpha.zip) |
+| Dying Light | 1.55.0 · Steam build 24076292 | [DyingLight1_SaveEditor_v0.1.1-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLight1_SaveEditor_v0.1.1-alpha.zip) |
+| Dying Light 2: Stay Human | 1.31.0 · `Patch31_v142` · Steam build 27228168 | [DyingLight2_SaveEditor_v0.1.1-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLight2_SaveEditor_v0.1.1-alpha.zip) |
+| Dying Light: The Beast | 1.8.1 · `DLTB_Patch07_v220` · Steam build 26402545 | [DyingLightTheBeast_SaveEditor_v0.1.1-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLightTheBeast_SaveEditor_v0.1.1-alpha.zip) |
 
-Standalone executables (no archive): [DyingLightSaveEditor.exe](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLightSaveEditor.exe), [DyingLight2SaveEditor.exe](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLight2SaveEditor.exe), [DyingLightBeastSaveEditor.exe](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLightBeastSaveEditor.exe). For DL1, the `tools` folder with `editor.exe` is still required next to the exe — take it from the DL1 archive.
+Standalone executables (no archive): [DyingLightSaveEditor.exe](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLightSaveEditor.exe), [DyingLight2SaveEditor.exe](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLight2SaveEditor.exe), [DyingLightBeastSaveEditor.exe](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLightBeastSaveEditor.exe). For DL1, the `tools` folder with `editor.exe` is still required next to the exe — take it from the DL1 archive.
 
-Archive checksums: [SHA256SUMS.txt](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/SHA256SUMS.txt). Version history: [CHANGELOG.en.md](CHANGELOG.en.md).
+Archive checksums: [SHA256SUMS.txt](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/SHA256SUMS.txt). Version history: [CHANGELOG.en.md](CHANGELOG.en.md).
 
 **Requirements:** Windows 10/11 x64 and Microsoft Edge WebView2 Runtime (already present on Windows 10/11; the installer will add it if missing). Administrator rights are not required. For DL1, a `tools` folder containing `editor.exe` must sit next to `DyingLightSaveEditor.exe` — it is included in the archive.
 

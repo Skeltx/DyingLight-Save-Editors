@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file. The format is b
 
 [Русский](CHANGELOG.md) | **English**
 
+## [0.1.1-alpha] — 2026-12-31
+
+UI and DL1 editor update: cosmetics, save swap, item-name language toggle and typed skill levels.
+
+### Added
+
+- **DL1 · “Cosmetics”:** an “Inventory” section to unlock and lock player outfits and buggy paint jobs individually or with “Unlock all” (the save's `SgAppearances` / `SgVehicleAppearances` lists in section 102).
+- **DL1 · RU/EN name language:** a toggle in “Inventory”; strings are read from `DataEn.pak` / `DataRu.pak` of the installed game and also apply to the item editor.
+- **Save swap:** exchange the contents of two `.sav` slots when in-game slots are limited; labels follow the content and both files are backed up.
+- **Typed skill counts:** number inputs instead of drop-down selectors for branches and the “Legend” level (0…250), with clamping.
+
+### Changed
+
+- “Storage and inventory” renamed to **“Inventory”** and redesigned: “All”, “Backpack”, “Storage”, “Equipment”, “Quick slots”, “Cosmetics” sections, item cards, search and editor.
+- Settings grouped into compact cards with icons.
+- Application version bumped to **0.1.1**.
+
+### Verified
+
+- `cargo test --workspace --locked` — 30 tests: 12 in `dl-app-core`, 7 in `dl-core`, 8 in `dl-formats`, 3 integration round-trips.
+- Round-trips on copies of real DL1, DL2 and The Beast saves with `DL_TEST_SAVE_*` variables.
+- Headless Chrome UI mock (43 checks) and portable exe and NSIS installer builds for all three editors.
+
 ## [0.1.0-alpha] — 2026-12-30
 
 The first public alpha. Three standalone editors for Windows: Dying Light, Dying Light 2: Stay Human and Dying Light: The Beast.
@@ -38,4 +61,5 @@ The first public alpha. Three standalone editors for Windows: Dying Light, Dying
 - Round-trips on copies of real DL1, DL2 and The Beast saves with `DL_TEST_SAVE_*` variables.
 - Portable exe and NSIS installer builds for all three editors; UI captured on real saves (see `docs/screenshots/`).
 
+[0.1.1-alpha]: https://github.com/Skeltx/DyingLight-Save-Editors/releases/tag/v0.1.1-alpha
 [0.1.0-alpha]: https://github.com/Skeltx/DyingLight-Save-Editors/releases/tag/v0.1.0-alpha

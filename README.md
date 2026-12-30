@@ -16,7 +16,7 @@
 
 Каждый редактор умеет открывать сейвы своей игры, менять предметы и навыки, экспортировать **Item List** в `.txt`, работать с **пресетами** и **бэкапами**. В поставку не входят сейвы, `.rpack`, извлечённые иконки, обложки, таблицы локализации и другие файлы игр Techland.
 
-> **Статус — альфа `v0.1.0-alpha`.** Редакторы собираются и проходят тесты на копиях реальных сейвов (открытие → правка → сохранение → повторное открытие). Загрузка изменённых копий в самой игре автоматически не проверялась — перед использованием проверяйте копию в игре.
+> **Статус — альфа `v0.1.1-alpha`.** Редакторы собираются и проходят тесты на копиях реальных сейвов (открытие → правка → сохранение → повторное открытие). Загрузка изменённых копий в самой игре автоматически не проверялась — перед использованием проверяйте копию в игре.
 
 ## Скачать
 
@@ -24,11 +24,11 @@
 
 | Редактор | Поддерживаемая версия | Архив |
 |---|---|---|
-| Dying Light | 1.55.0 · Steam build 24076292 | [DyingLight1_SaveEditor_v0.1.0-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLight1_SaveEditor_v0.1.0-alpha.zip) |
-| Dying Light 2: Stay Human | 1.31.0 · `Patch31_v142` · Steam build 27228168 | [DyingLight2_SaveEditor_v0.1.0-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLight2_SaveEditor_v0.1.0-alpha.zip) |
-| Dying Light: The Beast | 1.8.1 · `DLTB_Patch07_v220` · Steam build 26402545 | [DyingLightTheBeast_SaveEditor_v0.1.0-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/DyingLightTheBeast_SaveEditor_v0.1.0-alpha.zip) |
+| Dying Light | 1.55.0 · Steam build 24076292 | [DyingLight1_SaveEditor_v0.1.1-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLight1_SaveEditor_v0.1.1-alpha.zip) |
+| Dying Light 2: Stay Human | 1.31.0 · `Patch31_v142` · Steam build 27228168 | [DyingLight2_SaveEditor_v0.1.1-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLight2_SaveEditor_v0.1.1-alpha.zip) |
+| Dying Light: The Beast | 1.8.1 · `DLTB_Patch07_v220` · Steam build 26402545 | [DyingLightTheBeast_SaveEditor_v0.1.1-alpha.zip](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/DyingLightTheBeast_SaveEditor_v0.1.1-alpha.zip) |
 
-Контрольные суммы архивов: [SHA256SUMS.txt](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.0-alpha/SHA256SUMS.txt). Все изменения по версиям — в [CHANGELOG.md](CHANGELOG.md).
+Контрольные суммы архивов: [SHA256SUMS.txt](https://github.com/Skeltx/DyingLight-Save-Editors/releases/download/v0.1.1-alpha/SHA256SUMS.txt). Все изменения по версиям — в [CHANGELOG.md](CHANGELOG.md).
 
 **Требования:** Windows 10/11 x64 и Microsoft Edge WebView2 Runtime (в Windows 10/11 уже установлен; установщик поставит недостающее). Права администратора не нужны. Для DL1 рядом с `DyingLightSaveEditor.exe` должна лежать папка `tools` с `editor.exe` — она уже входит в архив.
 

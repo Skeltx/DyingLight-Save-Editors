@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "dl-app-beast"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dl-app-core",
  "dl-core",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "dl-app-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "dl-app-dl1"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dl-app-core",
  "dl-core",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "dl-app-dl2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dl-app-core",
  "dl-core",
@@ -823,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "dl-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "serde",
@@ -832,7 +832,7 @@ dependencies = [
 
 [[package]]
 name = "dl-formats"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dl-core",
  "flate2",
