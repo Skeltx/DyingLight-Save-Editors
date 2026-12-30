@@ -2,6 +2,8 @@
 //! and DL2 / The Beast (based on the MIT-licensed Marcel-TO/DL2_Save_Editor).
 
 pub mod dl1;
+pub mod dl1_cosmetics;
+pub mod dl1_loc;
 pub mod dl2beast;
 pub mod dl2beast_engine;
 

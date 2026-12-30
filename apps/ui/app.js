@@ -38,7 +38,7 @@
     presets: [],
     catalog: null,
     catalogPromise: null,
-    inv: { q: "", group: "all", cat: "all" },
+    inv: { q: "", group: "all", cat: "all", section: "all", lang: "ru" },
     il: { selected: new Set(), fields: new Set(), language: "ru", format: "lines", q: "", cat: "all" },
     ilConfigured: false,
     ilTok: 0,
@@ -310,7 +310,7 @@
     };
     return [
       { id: "overview", icon: "◈", label: "Обзор" },
-      { id: "items", icon: "▤", label: "Инвентарь и хранилище", count: counts.items, needsSave: true },
+      { id: "items", icon: "▤", label: "Инвентарь", count: counts.items, needsSave: true },
       { id: "skills", icon: "✦", label: "Навыки", needsSave: true, hide: S.game === "dl1" ? false : !S.view || (S.view.skills || []).length === 0 },
       { id: "presets", icon: "❖", label: "Пресеты", count: counts.presets },
       { id: "itemlist", icon: "≡", label: "Item List", needsSave: true },
@@ -439,6 +439,8 @@
     if (root) root.innerHTML = slotsHtml();
     const root2 = $("#install-root");
     if (root2) root2.innerHTML = installHtml();
+    const root3 = $("#swap-root");
+    if (root3) root3.innerHTML = swapHtml();
     renderSidebar();
   }
 
@@ -626,6 +628,15 @@
           <button class="btn small ghost" data-action="refresh-slots">Обновить список</button>
         </div>
         <div id="install-root">${installHtml()}</div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>Свап сохранений</h3>
+            <p class="card-desc">Когда игровых слотов не хватает: поменять местами содержимое двух сохранений .sav. Оба файла сначала попадут в бэкап.</p>
+          </div>
+        </div>
+        <div id="swap-root">${swapHtml()}</div>
       </div>`;
     return html;
   }
@@ -741,6 +752,79 @@
   // Page: Inventory
   // ---------------------------------------------------------------------
 
+  const INV_GROUP_EN = {
+    "player.inventory.items1": "Backpack · tab 1",
+    "player.inventory.items2": "Backpack · tab 2",
+    "player.inventory.items3": "Backpack · tab 3",
+    "player.inventory.equipmentSlots": "Equipment",
+    "player.inventory.quickSlots": "Quick slots",
+    "player.storage.items1": "Storage · tab 1",
+    "player.storage.items2": "Storage · tab 2",
+    "player.storage.items3": "Storage · tab 3",
+  };
+  const INV_SECTIONS = [
+    { key: "all", ru: "Все", en: "All", ico: "▦" },
+    { key: "backpack", ru: "Рюкзак", en: "Backpack", ico: "▤" },
+    { key: "storage", ru: "Хранилище", en: "Storage", ico: "▣" },
+    { key: "equip", ru: "Экипировка", en: "Equipment", ico: "⛨" },
+    { key: "quick", ru: "Быстрый доступ", en: "Quick slots", ico: "⚡" },
+  ];
+  const INV_FIELD_LABELS_EN = {
+    quantity: "Quantity",
+    condition: "Condition (durability)",
+    repairs: "Repairs",
+    id: "Numeric ID",
+    name: "Internal item name (item ID)",
+  };
+
+  function invLang() {
+    return S.inv && S.inv.lang === "en" ? "en" : "ru";
+  }
+
+  function setInvLang(lang) {
+    S.inv.lang = lang === "en" ? "en" : "ru";
+    try {
+      window.localStorage.setItem("dlfamily_inv_lang", S.inv.lang);
+    } catch (_) {}
+  }
+
+  function invItemName(it) {
+    if (invLang() === "en") return (it.list_fields_en && it.list_fields_en.name) || it.display_name;
+    return (it.list_fields_ru && it.list_fields_ru.name) || it.display_name;
+  }
+
+  function invCatLabel(it) {
+    return invLang() === "en" ? it.category_en || it.category : it.category_ru || it.category;
+  }
+
+  function invTypeLabel(it) {
+    return invLang() === "en" ? it.type_en || "" : it.type_ru || "";
+  }
+
+  function invGroupLabel(group, fallback) {
+    if (invLang() !== "en") return fallback;
+    return INV_GROUP_EN[group] || fallback;
+  }
+
+  function invSectionOf(group) {
+    const g = String(group || "");
+    if (g.startsWith("player.inventory.items")) return "backpack";
+    if (g.startsWith("player.storage.items")) return "storage";
+    if (g === "player.inventory.equipmentSlots") return "equip";
+    if (g === "player.inventory.quickSlots") return "quick";
+    return "other";
+  }
+
+  function invSectionLabel(key) {
+    const s = INV_SECTIONS.find((x) => x.key === key);
+    if (!s) return key;
+    return invLang() === "en" ? s.en : s.ru;
+  }
+
+  function invIsCosmeticsSection() {
+    return S.game === "dl1" && S.inv.section === "cosmetics";
+  }
+
   function glyphFor(item) {
     return GLYPH[item.category] || "◆";
   }
@@ -748,7 +832,7 @@
   function itemCategories(view) {
     const map = new Map();
     for (const it of view.items) {
-      if (!map.has(it.category)) map.set(it.category, it.category_ru || it.category);
+      if (!map.has(it.category)) map.set(it.category, invLang() === "en" ? it.category_en || it.category : it.category_ru || it.category);
     }
     return Array.from(map.entries());
   }
@@ -762,40 +846,101 @@
     return Array.from(map.values());
   }
 
+  function invScopeItems() {
+    if (!S.view) return [];
+    const isDl1 = S.game === "dl1";
+    return S.view.items.filter((it) => {
+      if (isDl1) {
+        if (S.inv.section === "all") return true;
+        if (S.inv.section === "cosmetics") return false;
+        return invSectionOf(it.group) === S.inv.section;
+      }
+      return S.inv.group === "all" || it.group === S.inv.group;
+    });
+  }
+
+  function invSectionCounts(view) {
+    const counts = { all: view.items.length, backpack: 0, storage: 0, equip: 0, quick: 0, other: 0 };
+    for (const it of view.items) {
+      const s = invSectionOf(it.group);
+      counts[s] = (counts[s] || 0) + 1;
+    }
+    const cos = view.cosmetics || [];
+    return { ...counts, cosmetics: cos.filter((c) => c.unlocked).length, cosmeticsTotal: cos.length };
+  }
+
+  function invTabsHtml(v) {
+    if (S.game !== "dl1") return "";
+    const counts = invSectionCounts(v);
+    const cur = S.inv.section || "all";
+    let html = `<div class="inv-sections" role="tablist" aria-label="Разделы инвентаря">`;
+    for (const s of INV_SECTIONS) {
+      if (s.key === "other" || (s.key === "all" && !counts.all)) continue;
+      const n = counts[s.key] || 0;
+      html += `<button class="inv-section ${cur === s.key ? "active" : ""}" role="tab" aria-selected="${cur === s.key ? "true" : "false"}" data-action="inv-section" data-section="${s.key}">
+        <span class="inv-section-ico">${s.ico}</span>
+        <span class="inv-section-body"><span class="inv-section-name">${esc(invLang() === "en" ? s.en : s.ru)}</span><span class="inv-section-count">${n}</span></span>
+      </button>`;
+    }
+    html += `<button class="inv-section ${cur === "cosmetics" ? "active" : ""}" role="tab" aria-selected="${cur === "cosmetics" ? "true" : "false"}" data-action="inv-section" data-section="cosmetics">
+        <span class="inv-section-ico">✦</span>
+        <span class="inv-section-body"><span class="inv-section-name">${invLang() === "en" ? "Cosmetics" : "Косметика"}</span><span class="inv-section-count">${counts.cosmetics} / ${counts.cosmeticsTotal}</span></span>
+      </button>`;
+    html += `</div>`;
+    return html;
+  }
+
+  function invLangToggleHtml() {
+    const lang = invLang();
+    return `<div class="seg-toggle" role="group" aria-label="Язык названий предметов" title="Язык названий предметов и косметики (русский / английский)">
+      <button class="seg-btn ${lang === "ru" ? "active" : ""}" data-action="inv-lang" data-lang="ru">RU</button>
+      <button class="seg-btn ${lang === "en" ? "active" : ""}" data-action="inv-lang" data-lang="en">EN</button>
+    </div>`;
+  }
+
   function pageItems() {
     if (!saveOpen()) {
-      return `<div class="page-head"><div><h1 class="page-title">Инвентарь и хранилище</h1></div></div>
+      return `<div class="page-head"><div><h1 class="page-title">Инвентарь</h1></div></div>
         <div class="empty"><div class="big">▤</div><b>Сейв не открыт.</b><br/>Откройте сохранение, чтобы увидеть предметы.</div>`;
     }
     const v = S.view;
+    const isDl1 = S.game === "dl1";
+    if (isDl1 && S.inv.section !== "cosmetics" && !INV_SECTIONS.some((s) => s.key === S.inv.section)) S.inv.section = "all";
     const cats = itemCategories(v);
     const groups = itemGroups(v);
+    const showCat = !invIsCosmeticsSection();
+    const showGroups = !isDl1;
+    const sub = isDl1
+      ? `Предметы, хранилище, экипировка и косметика в одном месте. «Изменить» открывает карточку с полями предмета.`
+      : `${v.items.length} предмет(ов). «Изменить» открывает карточку с полями предмета. ${v.can_add_item ? "Доступны изменение, дублирование и удаление." : "Доступны изменение статов/ID (в пределах длины слота) и удаление; новые предметы не добавляются — слоты фиксированные."}`;
     return `
       <div class="page-head">
         <div>
-          <h1 class="page-title">Инвентарь и хранилище</h1>
-          <div class="page-sub">${v.items.length} предмет(ов). «Изменить» открывает карточку с полями предмета. ${v.can_add_item ? "Доступны изменение, дублирование и удаление." : "Доступны изменение статов/ID (в пределах длины слота) и удаление; новые предметы не добавляются — слоты фиксированные."}</div>
+          <h1 class="page-title">Инвентарь</h1>
+          <div class="page-sub">${esc(sub)}</div>
         </div>
         <div class="page-actions">
+          ${invLangToggleHtml()}
           ${v.read_only ? `<span class="chip err">Только чтение</span>` : ""}
         </div>
       </div>
-      <div class="card tight">
+      ${invTabsHtml(v)}
+      <div class="card tight inv-toolbar-card">
         <div class="toolbar" style="margin-bottom:0">
-          <div class="search"><input class="input" id="inv-q" placeholder="Поиск по названию или ID предмета…" value="${esc(S.inv.q)}" autocomplete="off" spellcheck="false" /></div>
-          <label class="select-group">Папка/раздел
+          <div class="search"><input class="input" id="inv-q" placeholder="${invLang() === "en" ? "Search by name or item ID…" : "Поиск по названию или ID предмета…"}" value="${esc(S.inv.q)}" autocomplete="off" spellcheck="false" /></div>
+          ${showGroups ? `<label class="select-group">Папка/раздел
             <select class="input" id="inv-group">
               <option value="all">Все разделы (${groups.length})</option>
-              ${groups.map((g) => `<option value="${esc(g.key)}" ${S.inv.group === g.key ? "selected" : ""}>${esc(g.label)} (${g.items.length})</option>`).join("")}
+              ${groups.map((g) => `<option value="${esc(g.key)}" ${S.inv.group === g.key ? "selected" : ""}>${esc(invGroupLabel(g.key, g.label))} (${g.items.length})</option>`).join("")}
             </select>
-          </label>
-          <label class="select-group">Категория
+          </label>` : ""}
+          ${showCat ? `<label class="select-group">${invLang() === "en" ? "Category" : "Категория"}
             <select class="input" id="inv-cat">
-              <option value="all">Все категории</option>
+              <option value="all">${invLang() === "en" ? "All categories" : "Все категории"}</option>
               ${cats.map(([k, l]) => `<option value="${esc(k)}" ${S.inv.cat === k ? "selected" : ""}>${esc(l)}</option>`).join("")}
             </select>
-          </label>
-          <button class="btn ghost small" data-action="inv-reset">Сбросить</button>
+          </label>` : ""}
+          <button class="btn ghost small" data-action="inv-reset">${invLang() === "en" ? "Reset" : "Сбросить"}</button>
         </div>
       </div>
       <div id="inv-count" class="muted" style="font-size:12px;margin:0 2px 10px">${invCountText()}</div>
@@ -805,58 +950,152 @@
   function invFiltered() {
     if (!S.view) return [];
     const q = S.inv.q.trim().toLowerCase();
-    return S.view.items.filter((it) => {
-      if (S.inv.group !== "all" && it.group !== S.inv.group) return false;
+    return invScopeItems().filter((it) => {
       if (S.inv.cat !== "all" && it.category !== S.inv.cat) return false;
-      if (q && !(it.display_name || "").toLowerCase().includes(q) && !(it.name || "").toLowerCase().includes(q)) return false;
-      return true;
+      if (!q) return true;
+      const names = [invItemName(it), it.display_name, it.name, it.list_fields_ru && it.list_fields_ru.name, it.list_fields_en && it.list_fields_en.name];
+      return names.some((n) => String(n || "").toLowerCase().includes(q));
     });
   }
 
   function invCountText() {
-    const total = S.view ? S.view.items.length : 0;
+    if (invIsCosmeticsSection()) {
+      const total = (S.view && S.view.cosmetics ? S.view.cosmetics : []).length;
+      const unlocked = (S.view && S.view.cosmetics ? S.view.cosmetics : []).filter((c) => c.unlocked).length;
+      return invLang() === "en" ? `Unlocked ${unlocked} of ${total} cosmetics` : `Открыто ${unlocked} из ${total} обликов`;
+    }
+    const total = invScopeItems().filter((it) => S.inv.cat === "all" || it.category === S.inv.cat).length;
     const shown = invFiltered().length;
+    if (invLang() === "en") {
+      return shown === total ? `Showing all items: ${total}` : `Showing ${shown} of ${total}`;
+    }
     return shown === total ? `Показаны все предметы: ${total}` : `Показано ${shown} из ${total}`;
   }
 
   function itemCardHtml(it) {
     const stats = (it.stats || []).slice(0, 5);
     const canEdit = !readOnly();
+    const name = invItemName(it);
+    const cat = invCatLabel(it);
+    const type = invTypeLabel(it);
+    const editLabel = invLang() === "en" ? "Edit" : "Изменить";
+    const dupLabel = invLang() === "en" ? "Copy" : "Дубль";
+    const noStats = invLang() === "en" ? "no displayable stats" : "нет отображаемых статов";
     return `<div class="item-card" data-uid="${esc(it.uid)}">
       <div class="item-ico">${it.icon ? `<img src="${esc(it.icon)}" alt=""/>` : glyphFor(it)}</div>
       <div style="min-width:0">
-        <div class="item-name" title="${esc(it.display_name)}">${esc(it.display_name)}</div>
+        <div class="item-name" title="${esc(name)}">${esc(name)}</div>
         <div class="item-id" title="${esc(it.name)}">${esc(it.name)}</div>
         <div class="item-tags">
-          <span class="tag cat">${esc(it.category_ru || it.category)}</span>
-          <span class="tag">${esc(it.type_ru || "")}</span>
+          <span class="tag cat">${esc(cat)}</span>
+          ${type ? `<span class="tag">${esc(type)}</span>` : ""}
         </div>
       </div>
       <div class="item-stats">
-        ${stats.map((s) => `<span>${esc(s[0])}: <b>${esc(s[1])}</b></span>`).join("") || `<span class="faint">нет отображаемых статов</span>`}
+        ${stats.map((s) => `<span>${esc(s[0])}: <b>${esc(s[1])}</b></span>`).join("") || `<span class="faint">${noStats}</span>`}
       </div>
       <div class="item-actions">
-        <button class="btn small" data-action="edit-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"}>Изменить</button>
-        ${it.can_duplicate ? `<button class="btn small" data-action="duplicate-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"} title="Создать копию предмета">Дубль</button>` : ""}
+        <button class="btn small" data-action="edit-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"}>${editLabel}</button>
+        ${it.can_duplicate ? `<button class="btn small" data-action="duplicate-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"} title="Создать копию предмета">${dupLabel}</button>` : ""}
         ${it.can_delete ? `<button class="btn small danger" data-action="ask-delete-item" data-uid="${esc(it.uid)}" ${canEdit ? "" : "disabled"} title="Удалить предмет">✕</button>` : ""}
       </div>
     </div>`;
   }
 
+  function cosmeticName(c) {
+    return invLang() === "en" ? c.name_en || c.internal : c.name_ru || c.internal;
+  }
+
+  function cosmeticCatName(c) {
+    return invLang() === "en" ? c.category_en || c.category : c.category_ru || c.category;
+  }
+
+  function cosItemHtml(c) {
+    const name = cosmeticName(c);
+    const dis = readOnly() ? "disabled" : "";
+    const cls = c.unlocked ? "unlocked" : "locked";
+    return `<button class="cos-item ${cls}" data-action="cos-toggle" data-uid="${esc(c.uid)}" ${dis} title="${esc(c.internal)} · ID ${c.id}" aria-pressed="${c.unlocked ? "true" : "false"}">
+      <span class="cos-ico">${c.unlocked ? "✓" : "+"}</span>
+      <span class="cos-text">
+        <span class="cos-name">${esc(name)}</span>
+        <span class="cos-id">ID ${c.id} · ${esc(c.internal)}</span>
+      </span>
+    </button>`;
+  }
+
+  function cosmeticsHtml() {
+    const all = (S.view && S.view.cosmetics) || [];
+    const lang = invLang();
+    if (!all.length) {
+      return `<div class="empty"><div class="big">✦</div><b>${lang === "en" ? "Cosmetics are unavailable." : "Косметика недоступна."}</b><br/>${
+        S.game === "dl1"
+          ? lang === "en"
+            ? "The Dying Light game folder with Data0/DataEn/DataRu.pak was not found — set it in Settings."
+            : "Не найдена папка игры Dying Light с Data0/DataEn/DataRu.pak — укажите её в настройках."
+          : "Раздел доступен только для Dying Light 1."
+      }</div>`;
+    }
+    const q = S.inv.q.trim().toLowerCase();
+    let html = "";
+    for (const kind of ["player", "vehicle"]) {
+      let list = all.filter((c) => c.kind === kind);
+      if (!list.length) continue;
+      const totalKind = list.length;
+      const unlockedKind = list.filter((c) => c.unlocked).length;
+      if (q) list = list.filter((c) => [cosmeticName(c), c.name_ru, c.name_en, c.internal, String(c.id)].some((x) => String(x || "").toLowerCase().includes(q)));
+      const title = kind === "player" ? (lang === "en" ? "Player outfits & masks" : "Косметика игрока") : lang === "en" ? "Buggy paint jobs & decor" : "Косметика багги";
+      const sub = kind === "player" ? (lang === "en" ? "Outfits, masks and event sets" : "Одежда, маски и праздничные наборы") : lang === "en" ? "Liveries and vehicle decorations" : "Ливреи и декор багги";
+      const cats = new Map();
+      for (const c of list) {
+        const key = c.category || c.category_ru || "other";
+        if (!cats.has(key)) cats.set(key, { ru: c.category_ru || key, en: c.category_en || key, items: [] });
+        cats.get(key).items.push(c);
+      }
+      html += `<div class="card cos-card">
+        <div class="card-head cos-head">
+          <div>
+            <h3 class="card-title"><span class="dot"></span>${esc(title)}</h3>
+            <p class="card-desc">${esc(sub)} · <b>${lang === "en" ? "unlocked" : "открыто"} ${unlockedKind} / ${totalKind}</b></p>
+          </div>
+          <button class="btn small primary" data-action="cos-unlock-all" data-kind="${kind}" ${readOnly() || unlockedKind === totalKind ? "disabled" : ""}>${lang === "en" ? "Unlock all" : "Открыть всё"}</button>
+        </div>
+        ${
+          list.length
+            ? Array.from(cats.values())
+                .map(
+                  (cat) => `<div class="cos-group">
+              <div class="cos-group-title">${esc(lang === "en" ? cat.en : cat.ru)} <span class="muted">${cat.items.filter((c) => c.unlocked).length} / ${cat.items.length}</span></div>
+              <div class="cos-grid">${cat.items.map(cosItemHtml).join("")}</div>
+            </div>`
+                )
+                .join("")
+            : `<div class="empty" style="padding:18px">${lang === "en" ? "Nothing matched the search." : "По запросу ничего не найдено."}</div>`
+        }
+      </div>`;
+    }
+    html += `<div class="note">${
+      lang === "en"
+        ? "Unlocked cosmetics are written into the save (SgAppearances / SgVehicleAppearances) when you save. Make a backup first; in-game verification is recommended."
+        : "Открытая косметика записывается в сейв (SgAppearances / SgVehicleAppearances) при сохранении. Сделайте бэкап; после записи проверьте в игре."
+    }</div>`;
+    return html;
+  }
+
   function invListHtml() {
+    if (invIsCosmeticsSection()) return cosmeticsHtml();
     const items = invFiltered();
     if (!items.length) {
       return `<div class="empty"><div class="big">⌕</div><b>Ничего не найдено.</b><br/>Измените запрос или сбросьте фильтры.</div>`;
     }
     const groups = new Map();
     for (const it of items) {
-      if (!groups.has(it.group)) groups.set(it.group, { label: it.group_label, items: [] });
+      if (!groups.has(it.group)) groups.set(it.group, { label: invGroupLabel(it.group, it.group_label), items: [] });
       groups.get(it.group).items.push(it);
     }
     let html = "";
-    for (const g of groups.values()) {
+    for (const g of Object.values(Object.fromEntries(groups))) {
       html += `<div class="group-block">
-        <div class="group-head"><span class="group-title">${esc(g.label)}</span><span class="group-count">${g.items.length} шт.</span></div>
+        <div class="group-head"><span class="group-title">${esc(g.label)}</span><span class="group-count">${g.items.length} ${invLang() === "en" ? "pcs." : "шт."}</span></div>
         ${g.items.map(itemCardHtml).join("")}
       </div>`;
     }
@@ -890,16 +1129,19 @@
             .flatMap((t) => t.ids.map((id) => `<option value="${esc(id)}">${esc(t.tab)}</option>`))
             .join("")}</datalist>`
         : "";
+    const lang = invLang();
+    const en = lang === "en";
     const fields = (item.editable || [])
       .map((f) => {
         const limits = [];
-        if (f.soft_max != null) limits.push(`обычно ≤ ${f.soft_max}`);
-        if (f.hard_max != null) limits.push(`максимум ${f.hard_max}`);
+        if (f.soft_max != null) limits.push(`${en ? "usually" : "обычно"} ≤ ${f.soft_max}`);
+        if (f.hard_max != null) limits.push(`${en ? "max" : "максимум"} ${f.hard_max}`);
         const listAttr = f.key === "name" && S.game !== "dl1" ? `list="id-catalog"` : "";
+        const label = (en && INV_FIELD_LABELS_EN[f.key]) || f.label;
         return `<div class="field" data-field="${esc(f.key)}">
-          <label class="field-label">${esc(f.label)}
+          <label class="field-label">${esc(label)}
             ${limits.length ? `<span class="field-limit">${esc(limits.join(" · "))}</span>` : ""}
-            <span class="over-tag hidden">за рамками обычных лимитов</span>
+            <span class="over-tag hidden">${en ? "outside the usual limits" : "за рамками обычных лимитов"}</span>
           </label>
           <input class="input ${f.kind === "text" ? "mono" : ""}" data-edit-key="${esc(f.key)}" data-kind="${esc(f.kind)}" data-original="${esc(f.value)}" data-soft="${f.soft_max == null ? "" : f.soft_max}" data-hard="${f.hard_max == null ? "" : f.hard_max}" value="${esc(f.value)}" ${listAttr} autocomplete="off" spellcheck="false" />
           ${f.hint ? `<div class="field-hint">${esc(f.hint)}</div>` : ""}
@@ -911,28 +1153,28 @@
       <div class="item-editor-head">
         <div class="item-ico">${item.icon ? `<img src="${esc(item.icon)}" alt=""/>` : glyphFor(item)}</div>
         <div style="min-width:0">
-          <div class="name">${esc(item.display_name)}</div>
+          <div class="name">${esc(invItemName(item))}</div>
           <div class="ident">${esc(item.name)}</div>
           <div class="item-tags" style="margin-top:5px">
-            <span class="tag cat">${esc(item.category_ru || item.category)}</span>
-            <span class="tag">${esc(item.type_ru || "")}</span>
-            <span class="tag">${esc(item.group_label)}</span>
+            <span class="tag cat">${esc(invCatLabel(item))}</span>
+            <span class="tag">${esc(invTypeLabel(item))}</span>
+            <span class="tag">${esc(invGroupLabel(item.group, item.group_label))}</span>
           </div>
         </div>
       </div>
       ${stats ? `<div class="note"><span class="item-stats">${stats}</span></div>` : ""}
       <div class="spacer"></div>
-      <div class="form-grid">${fields || `<div class="note warn">У этого предмета нет редактируемых полей.</div>`}</div>
+      <div class="form-grid">${fields || `<div class="note warn">${en ? "This item has no editable fields." : "У этого предмета нет редактируемых полей."}</div>`}</div>
       ${catalogHtml}`;
     const foot = `
       <div class="left">
-        ${item.can_duplicate && !readOnly() ? `<button class="btn small" data-action="duplicate-item" data-uid="${esc(item.uid)}">Дублировать</button>` : ""}
-        ${item.can_delete && !readOnly() ? `<button class="btn small danger" data-action="ask-delete-item" data-uid="${esc(item.uid)}">Удалить предмет</button>` : ""}
+        ${item.can_duplicate && !readOnly() ? `<button class="btn small" data-action="duplicate-item" data-uid="${esc(item.uid)}">${en ? "Duplicate" : "Дублировать"}</button>` : ""}
+        ${item.can_delete && !readOnly() ? `<button class="btn small danger" data-action="ask-delete-item" data-uid="${esc(item.uid)}">${en ? "Delete item" : "Удалить предмет"}</button>` : ""}
       </div>
-      <button class="btn" data-action="close-modal">Отмена</button>
-      <button class="btn primary" data-action="apply-item" data-uid="${esc(item.uid)}" ${readOnly() ? "disabled" : ""}>Применить</button>`;
+      <button class="btn" data-action="close-modal">${en ? "Cancel" : "Отмена"}</button>
+      <button class="btn primary" data-action="apply-item" data-uid="${esc(item.uid)}" ${readOnly() ? "disabled" : ""}>${en ? "Apply" : "Применить"}</button>`;
     openModal(
-      `<div class="modal-head"><h3 class="modal-title">Редактирование предмета</h3><button class="x-btn" data-action="close-modal">×</button></div>
+      `<div class="modal-head"><h3 class="modal-title">${en ? "Edit item" : "Редактирование предмета"}</h3><button class="x-btn" data-action="close-modal">×</button></div>
        <div class="modal-body">${body}</div>
        <div class="modal-foot">${foot}</div>`
     );
@@ -1024,6 +1266,137 @@
       const view = await invoke("apply_changes", { req: { delete_uids: [uid] } });
       applyView(view);
       toast("Предмет удалён. Не забудьте сохранить сейв.", "ok");
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleCosmetic(uid) {
+    if (readOnly()) return;
+    const all = (S.view && S.view.cosmetics) || [];
+    const c = all.find((x) => x.uid === uid);
+    if (!c) return;
+    setBusy(true);
+    try {
+      const view = await invoke("apply_changes", {
+        req: { cosmetic_edits: [{ uid, unlocked: !c.unlocked }] },
+      });
+      applyView(view);
+      const en = invLang() === "en";
+      toast(
+        en
+          ? `${!c.unlocked ? "Unlocked" : "Locked"}: ${cosmeticName(c)}. Remember to save the save file.`
+          : `${!c.unlocked ? "Открыто" : "Закрыто"}: ${cosmeticName(c)}. Не забудьте сохранить сейв.`,
+        "ok"
+      );
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function unlockAllCosmetics(kind) {
+    if (readOnly()) return;
+    const en = invLang() === "en";
+    const all = (S.view && S.view.cosmetics) || [];
+    const pending = all.filter((c) => c.kind === kind && !c.unlocked);
+    if (!pending.length) {
+      toast(en ? "Everything is already unlocked." : "Всё уже открыто.", "info", 2000);
+      return;
+    }
+    const kindTitle =
+      kind === "player"
+        ? en
+          ? "all player cosmetics"
+          : "всю косметику игрока"
+        : en
+          ? "all buggy cosmetics"
+          : "всю косметику багги";
+    const ok = await confirmDialog({
+      title: en ? "Unlock everything?" : "Открыть всё?",
+      text: en
+        ? `Unlock ${pending.length} item(s) of ${kindTitle}? The changes are written into the save only after you save the file; make a backup first.`
+        : `Открыть ${pending.length} облик(ов): ${kindTitle}? Изменения попадут в сейв только после сохранения файла; сначала сделайте бэкап.`,
+      confirmLabel: en ? "Unlock all" : "Открыть всё",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const view = await invoke("apply_changes", {
+        req: { cosmetic_edits: pending.map((c) => ({ uid: c.uid, unlocked: true })) },
+      });
+      applyView(view);
+      toast(
+        en
+          ? `Unlocked ${pending.length} cosmetic(s). Remember to save the save file.`
+          : `Открыто обликов: ${pending.length}. Не забудьте сохранить сейв.`,
+        "ok"
+      );
+      render();
+    } catch (e) {
+      handleError(e);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // ---- Save slots swap ----
+
+  function swapHtml() {
+    if (S.slots === null) return `<div class="empty">Ищу слоты…</div>`;
+    const savs = (S.slots || []).filter((s) => /\.sav$/i.test(s.file_name || s.path || ""));
+    if (savs.length < 2) return `<div class="empty">Нужно минимум два слота .sav, чтобы поменять их местами.</div>`;
+    const opt = (s) => {
+      const who = s.steam_id ? `Steam: ${s.steam_name || "аккаунт " + s.steam_id}${s.steam_name ? " (" + s.steam_id + ")" : ""}` : s.source;
+      const lbl = s.label_name ? `[${s.label_name}] ` : "";
+      return `${s.file_name} · ${lbl}${who} · ${s.modified} · ${fmtSize(s.size)}`;
+    };
+    return `<div class="flex" style="margin-bottom:10px">
+        <select class="input" id="swap-a" style="flex:1 1 240px;min-width:200px" aria-label="Первый слот">
+          ${savs.map((s, i) => `<option value="${esc(s.path)}" ${i === 0 ? "selected" : ""}>${esc(opt(s))}</option>`).join("")}
+        </select>
+        <span class="swap-arrow" aria-hidden="true">⇄</span>
+        <select class="input" id="swap-b" style="flex:1 1 240px;min-width:200px" aria-label="Второй слот">
+          ${savs.map((s, i) => `<option value="${esc(s.path)}" ${i === 1 ? "selected" : ""}>${esc(opt(s))}</option>`).join("")}
+        </select>
+        <button class="btn" data-action="swap-slots">Поменять местами</button>
+      </div>
+      <div class="note">Полезно, когда игровые слоты ограничены: содержимое двух файлов .sav меняется местами, метки переезжают вместе с содержимым, а оба исходных слота сохраняются в бэкапах. Закройте игру перед свапом.</div>`;
+  }
+
+  async function swapSlots() {
+    const a = ($("#swap-a") || {}).value;
+    const b = ($("#swap-b") || {}).value;
+    if (!a || !b) return;
+    if (samePath(a, b)) {
+      toast("Выберите два разных слота", "warn");
+      return;
+    }
+    const nameA = String(a).split(/[\\/]/).pop();
+    const nameB = String(b).split(/[\\/]/).pop();
+    const ok = await confirmDialog({
+      title: "Поменять слоты местами?",
+      text: `Содержимое ${nameA} и ${nameB} поменяется местами. Оба исходных файла будут сохранены в бэкапах (если включён бэкап перед установкой). Игра должна быть закрыта.`,
+      confirmLabel: "Поменять",
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await invoke("swap_slots", { a, b });
+      if (res && res.view) applyView(res.view);
+      else if (res && res.closed) {
+        applyView(null);
+        S.tab = "overview";
+      }
+      S.slots = null;
+      await ensureSlots(true);
+      await loadBackups();
+      toast((res && res.message) || "Слоты поменялись местами.", "ok", 6000);
       render();
     } catch (e) {
       handleError(e);
@@ -1253,7 +1626,15 @@
 
   function dl1SetLegendLevel(level) {
     if (readOnly()) return;
-    const target = Math.max(0, Math.min(250, Math.round(Number(level) || 0)));
+    const input = $("input[data-legend-level]");
+    const raw = Number(String(level).replace(",", "."));
+    if (!Number.isFinite(raw) || String(level).trim() === "") {
+      if (input) input.value = String(dl1LegendLevel(S.view.skills || []));
+      toast("Введите уровень легенды от 0 до 250", "warn", 2200);
+      return;
+    }
+    const target = Math.max(0, Math.min(250, Math.round(raw)));
+    if (input) input.value = String(target);
     for (const s of S.view.skills || []) {
       const m = /^AutoSkill_LegendLevel(\d+)$/.exec(s.name);
       if (!m || !s.editable) continue;
@@ -1273,7 +1654,15 @@
     const names = branch.nodes.map((n) => n.name);
     if (branch.key === "survivor") for (const x of DL1_EXTRA_SKILLS) names.push(x.name);
     const items = names.map((name) => map.get(name)).filter((s) => s && s.editable);
-    const target = Math.max(0, Math.min(items.length, Math.round(Number(count) || 0)));
+    const input = $("input[data-skill-count]");
+    const raw = Number(String(count).replace(",", "."));
+    if (!Number.isFinite(raw) || String(count).trim() === "") {
+      if (input) input.value = String(dl1BranchStats(branch, map).learned);
+      toast(`Введите число от 0 до ${items.length}`, "warn", 2200);
+      return;
+    }
+    const target = Math.max(0, Math.min(items.length, Math.round(raw)));
+    if (input) input.value = String(target);
     const learned = items.filter((s) => dl1SkillPoints(s) > 0);
     const unlearned = items.filter((s) => dl1SkillPoints(s) <= 0);
     const keep = new Set();
@@ -1446,27 +1835,19 @@
 
     let countControl = "";
     if (branch.key === "legend") {
-      let opts = "";
-      for (let i = 0; i <= 250; i += 25) {
-        opts += `<option value="${i}" ${i === legendLevel ? "selected" : ""}>${i}</option>`;
-      }
       countControl = readOnly()
         ? `<span class="group-count">Уровень легенды ${legendLevel} / 250</span>`
-        : `<label class="sk-count" title="Уровень легенды 0…250. Порог 225 в сейвах без записи 250 считается максимальным уровнем 250.">
+        : `<label class="sk-count" title="Уровень легенды 0…250. Порог 225 в сейвах без записи 250 считается максимальным уровнем 250. Введите своё значение.">
             <span class="sk-count-label">Уровень легенды</span>
-            <select class="input sk-count-select" data-legend-level="1" aria-label="Уровень легенды">${opts}</select>
+            <input class="input sk-count-input" type="number" inputmode="numeric" min="0" max="250" step="1" data-legend-level="1" aria-label="Уровень легенды" value="${legendLevel}" />
             <span class="sk-count-total">/ 250</span>
           </label>`;
     } else {
-      let countOptions = "";
-      for (let i = 0; i <= stats.total; i++) {
-        countOptions += `<option value="${i}" ${i === stats.learned ? "selected" : ""}>${i}</option>`;
-      }
       countControl = readOnly()
         ? `<span class="group-count">${stats.learned} / ${stats.total} изучено</span>`
-        : `<label class="sk-count" title="Сколько навыков в этой ветке изучено">
+        : `<label class="sk-count" title="Сколько навыков в этой ветке изучено. Введите своё значение от 0 до ${stats.total}.">
             <span class="sk-count-label">Изучено</span>
-            <select class="input sk-count-select" data-skill-count="${branch.key}" aria-label="Количество изученных навыков в ветке ${esc(branch.label)}">${countOptions}</select>
+            <input class="input sk-count-input" type="number" inputmode="numeric" min="0" max="${stats.total}" step="1" data-skill-count="${branch.key}" aria-label="Количество изученных навыков в ветке ${esc(branch.label)}" value="${stats.learned}" />
             <span class="sk-count-total">/ ${stats.total}</span>
           </label>`;
     }
@@ -2155,8 +2536,9 @@
           <div class="page-sub">Настройки применяются сразу и сохраняются в профиле редактора ${esc(profile().title)}.</div>
         </div>
       </div>
-      <div class="card">
-        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Версия игры</h3></div>
+      <div class="settings-grid">
+      <div class="card full">
+        <div class="card-head"><h3 class="card-title set-card-head"><span class="set-card-ico">◈</span>Версия игры</h3></div>
         <div class="grid cols-3" style="margin-bottom:12px">
           <div class="stat"><div class="stat-label">Поддерживаемая версия</div><div class="stat-value accent">${esc(b ? b.supported_display : "")}</div><div class="stat-note">записана в профиль редактора</div></div>
           <div class="stat"><div class="stat-label">Ваша версия игры</div><div class="stat-value">${esc(installed)}</div><div class="stat-note">${S.view ? "сейв: " + esc(S.view.game_version) : "откройте сейв, чтобы увидеть версию из файла"}</div></div>
@@ -2175,7 +2557,7 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Бэкапы</h3></div>
+        <div class="card-head"><h3 class="card-title set-card-head"><span class="set-card-ico">⟲</span>Бэкапы</h3></div>
         ${settingRow(
           "Автобэкап перед записью",
           "Перед каждой перезаписью открытого сейва (и перед сохранением копии поверх существующего файла) создаётся резервная копия.",
@@ -2204,7 +2586,7 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Фон редактора</h3></div>
+        <div class="card-head"><h3 class="card-title set-card-head"><span class="set-card-ico">▧</span>Фон редактора</h3></div>
         ${settingRow(
           "Затемнённая обложка игры",
           "Фоном ставится обложка вашей игры, найденная локально (кэш Steam или обои в папке игры), под затемняющим слоем. В поставку редактора изображения не входят.",
@@ -2228,7 +2610,7 @@
       </div>
 
       <div class="card">
-        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Item List по умолчанию</h3></div>
+        <div class="card-head"><h3 class="card-title set-card-head"><span class="set-card-ico">≡</span>Item List по умолчанию</h3></div>
         ${settingRow(
           "Язык экспорта",
           "Язык подписей полей в экспортируемом .txt. Переключается и на самой странице Item List.",
@@ -2247,13 +2629,16 @@
         )}
       </div>
 
-      <div class="card">
-        <div class="card-head"><h3 class="card-title"><span class="dot"></span>Папки и сведения</h3></div>
-        <div class="note">Данные редактора: <span class="mono selectable">${esc(b ? b.info.data_dir : "")}</span></div>
-        <div class="note">Бэкапы: <span class="mono selectable">${esc(b ? b.backups_dir : "")}</span></div>
-        <div class="note">Пресеты: <span class="mono selectable">${esc(b ? b.presets_dir : "")}</span></div>
-        <div class="note">Версия редактора: <b>0.1.0</b> · Игра: <b>${esc(profile().title)}</b> · Steam App ID: <b>${esc(String(profile().steam_app_id || ""))}</b></div>
-        <div class="note warn">Редактор не является официальным продуктом Techland. Иконки, названия предметов и обложка читаются из вашей локальной установки игры и не распространяются вместе с программой. Перед правками делайте бэкап; после записи проверяйте копию в игре.</div>
+      <div class="card full">
+        <div class="card-head"><h3 class="card-title set-card-head"><span class="set-card-ico">ⓘ</span>Папки и сведения</h3></div>
+        <div class="settings-info-grid">
+          <div class="note"><b>Данные редактора</b><br/><span class="mono selectable">${esc(b ? b.info.data_dir : "")}</span></div>
+          <div class="note"><b>Бэкапы</b><br/><span class="mono selectable">${esc(b ? b.backups_dir : "")}</span></div>
+          <div class="note"><b>Пресеты</b><br/><span class="mono selectable">${esc(b ? b.presets_dir : "")}</span></div>
+          <div class="note"><b>Версия редактора</b><br/><b>0.1.0</b> · Игра: <b>${esc(profile().title)}</b> · Steam App ID: <b>${esc(String(profile().steam_app_id || ""))}</b></div>
+        </div>
+        <div class="note warn" style="margin-top:10px">Редактор не является официальным продуктом Techland. Иконки, названия предметов и обложка читаются из вашей локальной установки игры и не распространяются вместе с программой. Перед правками делайте бэкап; после записи проверяйте копию в игре.</div>
+      </div>
       </div>`;
   }
 
@@ -2772,8 +3157,27 @@
         resolveConfirm(false);
         break;
       case "inv-reset":
-        S.inv = { q: "", group: "all", cat: "all" };
+        S.inv = { q: "", group: "all", cat: "all", section: "all", lang: S.inv.lang || "ru" };
         render();
+        break;
+      case "inv-section":
+        S.inv.section = target.dataset.section || "all";
+        render();
+        break;
+      case "inv-lang": {
+        const lang = target.dataset.lang === "en" ? "en" : "ru";
+        setInvLang(lang);
+        render();
+        break;
+      }
+      case "cos-toggle":
+        await toggleCosmetic(target.dataset.uid);
+        break;
+      case "cos-unlock-all":
+        await unlockAllCosmetics(target.dataset.kind);
+        break;
+      case "swap-slots":
+        await swapSlots();
         break;
       case "apply-skills":
         await applySkills();
@@ -2999,6 +3403,10 @@
         if (btn && !btn.disabled) btn.click();
       }
     }
+    if (e.key === "Enter" && e.target && e.target.matches && e.target.matches("input[data-legend-level], input[data-skill-count]")) {
+      e.preventDefault();
+      e.target.blur();
+    }
   }
 
   // ---------------------------------------------------------------------
@@ -3015,6 +3423,10 @@
   });
 
   window.addEventListener("DOMContentLoaded", () => {
+    try {
+      const savedLang = window.localStorage.getItem("dlfamily_inv_lang");
+      if (savedLang === "en" || savedLang === "ru") S.inv.lang = savedLang;
+    } catch (_) {}
     const openBtn = $("#btn-open");
     const saveBtn = $("#btn-save");
     const saveAsBtn = $("#btn-save-as");

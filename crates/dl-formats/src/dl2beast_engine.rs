@@ -151,6 +151,7 @@ impl Dl2Save {
             globals: vec![],
             items,
             skills,
+            cosmetics: Vec::new(),
             can_add_item: false,
             label: SaveLabel::default(),
             label_embedded: false,

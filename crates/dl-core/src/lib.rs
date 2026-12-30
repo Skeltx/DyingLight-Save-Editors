@@ -148,6 +148,30 @@ pub struct ItemView {
     pub can_duplicate: bool,
 }
 
+/// One unlockable appearance (player outfit or buggy paint job) in DL1 saves.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CosmeticView {
+    /// Stable id: `cos:player:<id>` or `cos:vehicle:<id>`.
+    pub uid: String,
+    /// `player` or `vehicle`.
+    pub kind: String,
+    /// In-game appearance id stored in the save.
+    pub id: i32,
+    pub internal: String,
+    pub name_ru: String,
+    pub name_en: String,
+    pub category: String,
+    pub category_ru: String,
+    pub category_en: String,
+    pub unlocked: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CosmeticEdit {
+    pub uid: String,
+    pub unlocked: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GlobalField {
     pub key: String,
@@ -381,6 +405,8 @@ pub struct SaveView {
     pub globals: Vec<GlobalField>,
     pub items: Vec<ItemView>,
     pub skills: Vec<SkillView>,
+    #[serde(default)]
+    pub cosmetics: Vec<CosmeticView>,
     pub can_add_item: bool,
     #[serde(default)]
     pub label: SaveLabel,

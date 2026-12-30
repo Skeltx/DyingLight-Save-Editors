@@ -8,12 +8,13 @@ use detect::{cover_candidates, detect_install, find_cover, InstallInfo};
 use dl_core::*;
 use dl_core::{create_backup as core_create_backup, list_backups as core_list_backups};
 use dl_formats::dl1::{find_helper, Dl1Save};
+use dl_formats::dl1_loc::Dl1Loc;
 use dl_formats::dl2beast_engine::Dl2Save;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 use tauri::State;
 
@@ -57,6 +58,16 @@ pub struct AppState {
     pub label: SaveLabel,
     pub profiles_path: PathBuf,
     pub profiles: ProfilesFile,
+    /// DL1 runtime localization / appearance definitions from the local game.
+    pub dl1_loc: Option<Arc<Dl1Loc>>,
+}
+
+fn load_dl1_loc(game: GameId, install: &InstallInfo) -> Option<Arc<Dl1Loc>> {
+    if game != GameId::Dl1 {
+        return None;
+    }
+    let dir = install.game_dir.as_ref()?;
+    Dl1Loc::load(dir).map(Arc::new)
 }
 
 /// Ensure at least one usable profile exists. On first launch the default
@@ -89,6 +100,7 @@ impl AppState {
         let settings_path = data_dir.join("settings.json");
         let settings = load_settings(&settings_path);
         let install = detect_install(&profile, settings.game_path.as_deref());
+        let dl1_loc = load_dl1_loc(game, &install);
         let labels_path = data_dir.join("labels.json");
         let labels = load_labels(&labels_path);
         let _ = fs::create_dir_all(data_dir.join("presets"));
@@ -114,6 +126,7 @@ impl AppState {
             label: SaveLabel::default(),
             profiles_path,
             profiles,
+            dl1_loc,
         }
     }
 
@@ -279,7 +292,9 @@ fn open_path(state: &mut AppState, path: &Path) -> Result<SaveView, String> {
                 "Не найден помощник DL1 (tools/editor.exe). Переустановите редактор или укажите путь в переменной DLFAMILY_EDITOR_EXE."
                     .to_string()
             })?;
-            OpenDoc::Dl1(Dl1Save::load(path, &helper)?)
+            let mut s = Dl1Save::load(path, &helper)?;
+            s.set_loc(state.dl1_loc.clone());
+            OpenDoc::Dl1(s)
         }
         _ => OpenDoc::Dl2(Dl2Save::load(path, state.game)?),
     };
@@ -401,6 +416,8 @@ pub struct ChangeRequest {
     pub delete_uids: Vec<String>,
     #[serde(default)]
     pub duplicate_uids: Vec<String>,
+    #[serde(default)]
+    pub cosmetic_edits: Vec<CosmeticEdit>,
 }
 
 // ---------------------------------------------------------------------------
@@ -600,6 +617,118 @@ fn list_slots(state: State<'_, Mutex<AppState>>) -> Vec<SaveSlot> {
     out
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct SwapResult {
+    pub message: String,
+    pub view: Option<SaveView>,
+    /// True when the previously open save had to be closed after a failed reload.
+    pub closed: bool,
+}
+
+fn swap_slots_inner(st: &mut AppState, a: &Path, b: &Path) -> Result<SwapResult, String> {
+    if !a.is_file() {
+        return Err(format!("Файл не найден: {}", a.display()));
+    }
+    if !b.is_file() {
+        return Err(format!("Файл не найден: {}", b.display()));
+    }
+    let is_sav = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("sav"))
+            .unwrap_or(false)
+    };
+    if !is_sav(a) || !is_sav(b) {
+        return Err("Свап доступен только для файлов .sav".into());
+    }
+    let ka = label_key(a);
+    let kb = label_key(b);
+    if ka == kb {
+        return Err("Выберите два разных слота для свапа.".into());
+    }
+    let ba = fs::read(a).map_err(|e| format!("Не удалось прочитать {}: {e}", a.display()))?;
+    let bb = fs::read(b).map_err(|e| format!("Не удалось прочитать {}: {e}", b.display()))?;
+    let is_gz = |x: &[u8]| x.len() >= 2 && x[0] == 0x1f && x[1] == 0x8b;
+    if !is_gz(&ba) || !is_gz(&bb) {
+        return Err("Оба файла должны быть gzip-сейвами Dying Light.".into());
+    }
+    ensure_free_space(a, (bb.len() as u64).saturating_mul(3))?;
+    ensure_free_space(b, (ba.len() as u64).saturating_mul(3))?;
+    let mut backups = Vec::new();
+    if st.settings.backup_before_install {
+        backups.push(make_backup_for(st, a, "авто: перед свапом слотов")?);
+        backups.push(make_backup_for(st, b, "авто: перед свапом слотов")?);
+    }
+    // Write the new contents; roll back both files if the second write fails.
+    write_file_atomic(b, &ba)?;
+    if let Err(e) = write_file_atomic(a, &bb) {
+        let _ = write_file_atomic(a, &ba);
+        let _ = write_file_atomic(b, &bb);
+        return Err(format!(
+            "Не удалось завершить свап: {e}. Исходные файлы восстановлены."
+        ));
+    }
+    // Local labels follow the save contents to their new slots.
+    let la = st.labels.get(&ka).cloned();
+    let lb = st.labels.get(&kb).cloned();
+    match lb {
+        Some(l) => {
+            st.labels.insert(ka.clone(), l);
+        }
+        None => {
+            st.labels.remove(&ka);
+        }
+    }
+    match la {
+        Some(l) => {
+            st.labels.insert(kb.clone(), l);
+        }
+        None => {
+            st.labels.remove(&kb);
+        }
+    }
+    st.persist_labels()?;
+    // If the opened save is one of the swapped slots, reload it from disk so
+    // the editor shows the content that now lives at that path.
+    let open_path_now = st.doc.as_ref().map(|d| d.source_path().to_path_buf());
+    let mut view = None;
+    let mut reload_failed = false;
+    if let Some(p) = open_path_now {
+        let pk = label_key(&p);
+        if pk == ka || pk == kb {
+            match open_path(st, &p) {
+                Ok(v) => view = Some(v),
+                Err(_) => {
+                    // Do not leave the editor showing the pre-swap content.
+                    st.doc = None;
+                    st.view = None;
+                    st.label = SaveLabel::default();
+                    reload_failed = true;
+                }
+            }
+        }
+    }
+    let name_a = a.file_name().and_then(|s| s.to_str()).unwrap_or("A");
+    let name_b = b.file_name().and_then(|s| s.to_str()).unwrap_or("B");
+    let mut message = format!("Слоты {name_a} и {name_b} поменялись содержимым.");
+    if !backups.is_empty() {
+        message.push_str(" Копии обоих слотов сохранены в бэкапах.");
+    }
+    if view.is_some() {
+        message.push_str(" Открытый сейв перезагружен из файла.");
+    } else if reload_failed {
+        message.push_str(" Открытый сейв закрыт: перезагрузить его не удалось, откройте слот заново.");
+    }
+    message.push_str(" Закройте игру, если она запущена.");
+    Ok(SwapResult { message, view, closed: reload_failed })
+}
+
+#[tauri::command]
+fn swap_slots(a: String, b: String, state: State<'_, Mutex<AppState>>) -> Result<SwapResult, String> {
+    let mut st = state.lock().unwrap();
+    swap_slots_inner(&mut st, Path::new(&a), Path::new(&b))
+}
+
 #[tauri::command]
 fn open_save(path: String, state: State<'_, Mutex<AppState>>) -> Result<SaveView, String> {
     let mut st = state.lock().unwrap();
@@ -623,7 +752,8 @@ fn apply_changes_inner(st: &mut AppState, req: &ChangeRequest) -> Result<SaveVie
         || !req.global_edits.is_empty()
         || !req.skill_edits.is_empty()
         || !req.delete_uids.is_empty()
-        || !req.duplicate_uids.is_empty();
+        || !req.duplicate_uids.is_empty()
+        || !req.cosmetic_edits.is_empty();
     if !has_any {
         return Ok(view.clone());
     }
@@ -639,6 +769,9 @@ fn apply_changes_inner(st: &mut AppState, req: &ChangeRequest) -> Result<SaveVie
             s.apply_global_edits(&req.global_edits)?;
             if !req.skill_edits.is_empty() {
                 s.apply_skill_edits(&req.skill_edits)?;
+            }
+            if !req.cosmetic_edits.is_empty() {
+                s.apply_cosmetic_edits(&req.cosmetic_edits)?;
             }
             // Deletions: descending index per group so shifted indexes stay valid.
             let mut per_group: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -660,6 +793,9 @@ fn apply_changes_inner(st: &mut AppState, req: &ChangeRequest) -> Result<SaveVie
             }
         }
         _ => {
+            if !req.cosmetic_edits.is_empty() {
+                return Err("Косметика доступна только для сейвов Dying Light 1".into());
+            }
             if req.delete_uids.len() > 1 {
                 return Err("Удаляйте предметы по одному за раз (индексы слотов пересчитываются после каждого удаления).".into());
             }
@@ -1445,6 +1581,7 @@ fn update_settings(settings: Settings, state: State<'_, Mutex<AppState>>) -> Res
     save_settings(&st.settings_path, &s)?;
     st.settings = s.clone();
     st.install = detect_install(&st.profile, st.settings.game_path.as_deref());
+    st.dl1_loc = load_dl1_loc(st.game, &st.install);
     Ok(s)
 }
 
@@ -1476,6 +1613,7 @@ pub fn builder(game: GameId) -> tauri::Builder<tauri::Wry> {
             pick_export_path,
             pick_folder,
             list_slots,
+            swap_slots,
             open_save,
             close_save,
             apply_changes,
@@ -1553,6 +1691,7 @@ mod tests {
             label: SaveLabel::default(),
             profiles_path,
             profiles,
+            dl1_loc: None,
         }
     }
 
@@ -1662,6 +1801,7 @@ mod tests {
             skill_edits: vec![SkillEdit { uid: skill.uid.clone(), points: new_points }],
             delete_uids: vec![del_uid.clone()],
             duplicate_uids: vec![uid.clone()],
+            ..Default::default()
         };
         let v2 = apply_changes_inner(&mut st, &req).expect("apply changes");
         assert_eq!(v2.items.len(), before_count); // +1 duplicate, -1 delete
@@ -2211,5 +2351,106 @@ mod tests {
         let mut no_steam = ProfilesFile::default();
         ensure_default_profile(&mut no_steam, None);
         assert_eq!(no_steam.active_profile().unwrap().name, "Игрок");
+    }
+
+    #[test]
+    fn swap_slots_swaps_files_labels_and_makes_backups() {
+        let dir = temp_dir("swap-slots");
+        let a = dir.join("save_coop_0.sav");
+        let b = dir.join("save_coop_1.sav");
+        let mut bytes_a = vec![0x1f, 0x8b, 0x08, 0x00];
+        bytes_a.extend_from_slice(b"slot-A");
+        let mut bytes_b = vec![0x1f, 0x8b, 0x08, 0x00];
+        bytes_b.extend_from_slice(b"slot-B");
+        fs::write(&a, &bytes_a).unwrap();
+        fs::write(&b, &bytes_b).unwrap();
+
+        let mut st = test_state(GameId::Dl1, "swap-state");
+        st.labels.insert(label_key(&a), SaveLabel { name: "A".into(), ..Default::default() });
+        st.labels.insert(label_key(&b), SaveLabel { name: "B".into(), ..Default::default() });
+
+        let res = swap_slots_inner(&mut st, &a, &b).expect("swap slots");
+        assert!(res.view.is_none());
+        assert_eq!(fs::read(&a).unwrap(), bytes_b, "slot A gets B's content");
+        assert_eq!(fs::read(&b).unwrap(), bytes_a, "slot B gets A's content");
+        assert_eq!(st.labels.get(&label_key(&a)).unwrap().name, "B", "label follows content");
+        assert_eq!(st.labels.get(&label_key(&b)).unwrap().name, "A", "label follows content");
+        assert_eq!(core_list_backups(&st.backups_dir()).len(), 2, "both slots backed up");
+        let reloaded = load_labels(&st.labels_path);
+        assert_eq!(reloaded.get(&label_key(&a)).unwrap().name, "B");
+
+        // Same slot and non-sav files are rejected without touching data.
+        assert!(swap_slots_inner(&mut st, &a, &a).is_err());
+        let c = dir.join("note.txt");
+        fs::write(&c, b"x").unwrap();
+        assert!(swap_slots_inner(&mut st, &a, &c).is_err());
+        let missing = dir.join("missing.sav");
+        assert!(swap_slots_inner(&mut st, &a, &missing).is_err());
+        assert_eq!(fs::read(&a).unwrap(), bytes_b, "failed swaps leave files intact");
+    }
+
+    #[test]
+    fn dl1_cosmetics_apply_and_persist() {
+        let dir = temp_dir("dl1-cosmetics");
+        let Some(save) = copy_save("DL_TEST_SAVE_DL1", &dir, "save_coop_0.sav") else { return; };
+        let Ok(game_dir) = std::env::var("DL1_GAME_DIR") else {
+            eprintln!("skip: DL1_GAME_DIR is not set");
+            return;
+        };
+        let loc = Dl1Loc::load(Path::new(&game_dir)).expect("load localization from game paks");
+        let mut st = test_state(GameId::Dl1, "cosmetics-state");
+        st.dl1_loc = Some(Arc::new(loc));
+
+        let view = open_path(&mut st, &save).expect("open dl1 save");
+        let player_count = view.cosmetics.iter().filter(|c| c.kind == "player").count();
+        let vehicle_count = view.cosmetics.iter().filter(|c| c.kind == "vehicle").count();
+        assert!(player_count >= 150, "player cosmetics: {player_count}");
+        assert!(vehicle_count >= 95, "vehicle cosmetics: {vehicle_count}");
+
+        let locked_player = view.cosmetics.iter().find(|c| c.kind == "player" && !c.unlocked).cloned();
+        let unlocked_player = view.cosmetics.iter().find(|c| c.kind == "player" && c.unlocked).cloned();
+        // Saves differ: some already unlock every buggy cosmetic. Toggle whatever state exists.
+        let vehicle_target = view.cosmetics.iter().find(|c| c.kind == "vehicle").cloned().expect("a vehicle cosmetic");
+        let vehicle_new = !vehicle_target.unlocked;
+
+        let mut edits = Vec::new();
+        if let Some(p) = &locked_player {
+            edits.push(CosmeticEdit { uid: p.uid.clone(), unlocked: true });
+        }
+        if let Some(p) = &unlocked_player {
+            edits.push(CosmeticEdit { uid: p.uid.clone(), unlocked: false });
+        }
+        edits.push(CosmeticEdit { uid: vehicle_target.uid.clone(), unlocked: vehicle_new });
+        assert!(!edits.is_empty());
+        let v2 = apply_changes_inner(&mut st, &ChangeRequest { cosmetic_edits: edits, ..Default::default() })
+            .expect("apply cosmetic edits");
+        if let Some(p) = &locked_player {
+            assert!(v2.cosmetics.iter().find(|c| c.uid == p.uid).unwrap().unlocked, "locked player cosmetic unlocked");
+        }
+        if let Some(p) = &unlocked_player {
+            assert!(!v2.cosmetics.iter().find(|c| c.uid == p.uid).unwrap().unlocked, "unlocked player cosmetic locked");
+        }
+        assert_eq!(v2.cosmetics.iter().find(|c| c.uid == vehicle_target.uid).unwrap().unlocked, vehicle_new);
+
+        // Unknown uid is rejected.
+        let bad = ChangeRequest {
+            cosmetic_edits: vec![CosmeticEdit { uid: "cos:player:99999".into(), unlocked: true }],
+            ..Default::default()
+        };
+        assert!(apply_changes_inner(&mut st, &bad).is_err());
+
+        // Write the save and reopen: cosmetic changes must survive repacking.
+        let bytes = st.doc.as_ref().unwrap().to_save_bytes().expect("dl1 repack");
+        write_file_atomic(&save, &bytes).expect("write save");
+        let v3 = open_path(&mut st, &save).expect("reopen after cosmetics save");
+        if let Some(p) = &locked_player {
+            assert!(v3.cosmetics.iter().find(|c| c.uid == p.uid).unwrap().unlocked, "unlock survived save");
+        }
+        if let Some(p) = &unlocked_player {
+            assert!(!v3.cosmetics.iter().find(|c| c.uid == p.uid).unwrap().unlocked, "lock survived save");
+        }
+        assert_eq!(v3.cosmetics.iter().find(|c| c.uid == vehicle_target.uid).unwrap().unlocked, vehicle_new, "vehicle cosmetic change survived save");
+        // Item/skill data still readable after the patch.
+        assert!(v3.items.len() > 20);
     }
 }

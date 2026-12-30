@@ -6,6 +6,8 @@
 //! documented in the README; the rest of the app talks to this adapter only,
 //! so a native Rust parser can replace it without touching the UI.
 
+use crate::dl1_cosmetics::{self, Appearances};
+use crate::dl1_loc::Dl1Loc;
 use dl_core::*;
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
@@ -15,6 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -121,6 +124,12 @@ pub struct Dl1Save {
     pub json: Value,
     pub source_path: PathBuf,
     pub helper: PathBuf,
+    /// Runtime localization + appearance definitions from the local game.
+    pub loc: Option<Arc<Dl1Loc>>,
+    /// Appearance unlock lists read from the save (`SgAppearances` / vehicles).
+    pub appearances: Option<Appearances>,
+    /// True once the user changed a cosmetic unlock in this session.
+    pub cosmetics_dirty: bool,
 }
 
 impl Dl1Save {
@@ -148,7 +157,19 @@ impl Dl1Save {
         if let Err(e) = validate_dl1(&bytes, &json) {
             return Err(e);
         }
-        Ok(Self { json, source_path: path.to_path_buf(), helper: helper.to_path_buf() })
+        let appearances = dl1_cosmetics::read_appearances(&bytes).ok();
+        Ok(Self {
+            json,
+            source_path: path.to_path_buf(),
+            helper: helper.to_path_buf(),
+            loc: None,
+            appearances,
+            cosmetics_dirty: false,
+        })
+    }
+
+    pub fn set_loc(&mut self, loc: Option<Arc<Dl1Loc>>) {
+        self.loc = loc;
     }
 
     pub fn view(&self, prof: &GameProfile) -> SaveView {
@@ -156,7 +177,7 @@ impl Dl1Save {
         for (group, label) in DL1_GROUPS {
             if let Some(arr) = self.json.pointer(&pointer(group)).and_then(|v| v.as_array()) {
                 for (i, it) in arr.iter().enumerate() {
-                    if let Some(v) = item_view(it, group, label, i) {
+                    if let Some(v) = item_view(it, group, label, i, self.loc.as_deref()) {
                         items.push(v);
                     }
                 }
@@ -192,6 +213,29 @@ impl Dl1Save {
                 });
             }
         }
+        let mut cosmetics: Vec<CosmeticView> = Vec::new();
+        match (&self.loc, &self.appearances) {
+            (Some(loc), Some(app)) => {
+                for def in &loc.player_apps {
+                    cosmetics.push(cosmetic_view("player", def, app.player_has(def.id)));
+                }
+                for def in &loc.vehicle_apps {
+                    cosmetics.push(cosmetic_view("vehicle", def, app.vehicle_has(def.id)));
+                }
+            }
+            _ => {}
+        }
+        let mut warnings = vec![
+            "DL1-сейвы не содержат версию в заголовке; поддержка определяется по формату.".into(),
+            "После записи проверьте копию в игре; оригинал не перезаписывается без бэкапа.".into(),
+        ];
+        if self.loc.is_none() {
+            warnings.push(
+                "Локализация и список косметики недоступны: не найдена папка игры Dying Light (Data0/DataEn/DataRu.pak). Названия предметов показаны внутренними именами.".into(),
+            );
+        } else if self.appearances.is_none() {
+            warnings.push("Не удалось прочитать список открытой косметики из этого сейва (незнакомый формат секции).".into());
+        }
         SaveView {
             game: GameId::Dl1,
             path: self.source_path.to_string_lossy().to_string(),
@@ -201,13 +245,11 @@ impl Dl1Save {
             version_status: "supported".into(),
             read_only: false,
             status_note: "DL1: редактирование через проверенный JSON-конвертер (SteffenL).".into(),
-            warnings: vec![
-                "DL1-сейвы не содержат версию в заголовке; поддержка определяется по формату.".into(),
-                "После записи проверьте копию в игре; оригинал не перезаписывается без бэкапа.".into(),
-            ],
+            warnings,
             globals,
             items,
             skills,
+            cosmetics,
             can_add_item: true,
             label: SaveLabel::default(),
             label_embedded: false,
@@ -341,6 +383,55 @@ impl Dl1Save {
         Ok(())
     }
 
+    pub fn apply_cosmetic_edits(&mut self, edits: &[CosmeticEdit]) -> Result<(), String> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+        // Validate all edits first so a bad uid never leaves partial changes.
+        let mut prepared: Vec<(String, i32, bool)> = Vec::new();
+        for e in edits {
+            let rest = e
+                .uid
+                .strip_prefix("cos:")
+                .ok_or_else(|| "Некорректный uid косметики".to_string())?;
+            let (kind, id_s) = rest
+                .split_once(':')
+                .ok_or_else(|| "Некорректный uid косметики".to_string())?;
+            let id: i32 = id_s.parse().map_err(|_| "Некорректный id косметики".to_string())?;
+            if kind != "player" && kind != "vehicle" {
+                return Err("Неизвестный тип косметики".into());
+            }
+            if let Some(loc) = &self.loc {
+                let known = if kind == "player" {
+                    loc.player_apps.iter().any(|d| d.id == id)
+                } else {
+                    loc.vehicle_apps.iter().any(|d| d.id == id)
+                };
+                if !known {
+                    return Err(format!("Облик {kind}:{id} не найден в определениях игры"));
+                }
+            }
+            prepared.push((kind.to_string(), id, e.unlocked));
+        }
+        let app = self
+            .appearances
+            .as_mut()
+            .ok_or_else(|| "Не удалось прочитать список косметики из этого сейва — изменения не применены".to_string())?;
+        let mut changed = false;
+        for (kind, id, unlocked) in prepared {
+            let did = if kind == "player" {
+                app.set_player(id, unlocked)
+            } else {
+                app.set_vehicle(id, unlocked)
+            };
+            changed |= did;
+        }
+        if changed {
+            self.cosmetics_dirty = true;
+        }
+        Ok(())
+    }
+
     pub fn delete_item(&mut self, uid: &str) -> Result<(), String> {
         let (group, idx_s) = uid.rsplit_once(':').ok_or_else(|| "Некорректный uid".to_string())?;
         let idx: usize = idx_s.parse().map_err(|_| "Некорректный индекс".to_string())?;
@@ -395,7 +486,42 @@ impl Dl1Save {
         if bytes.len() < 4 || bytes[0] != 0x1f || bytes[1] != 0x8b {
             return Err("Результат не похож на gzip-сейв; запись отменена".into());
         }
+        // Cosmetics are not exposed by the JSON helper: patch the two
+        // appearance arrays inside section 102 of the helper output.
+        if let Some(app) = &self.appearances {
+            match dl1_cosmetics::patch_save_bytes(&bytes, app) {
+                Ok(patched) => {
+                    if patched.len() < 4 || patched[0] != 0x1f || patched[1] != 0x8b {
+                        return Err("Патч косметики дал некорректный gzip; запись отменена".into());
+                    }
+                    return Ok(patched);
+                }
+                Err(e) => {
+                    if self.cosmetics_dirty {
+                        return Err(format!(
+                            "Не удалось записать изменения косметики: {e}. Файл не изменён."
+                        ));
+                    }
+                    // Nothing changed in cosmetics; keep helper output as-is.
+                }
+            }
+        }
         Ok(bytes)
+    }
+}
+
+fn cosmetic_view(kind: &str, def: &crate::dl1_loc::AppearanceDef, unlocked: bool) -> CosmeticView {
+    CosmeticView {
+        uid: format!("cos:{kind}:{}", def.id),
+        kind: kind.to_string(),
+        id: def.id,
+        internal: def.internal.clone(),
+        name_ru: def.name_ru.clone(),
+        name_en: def.name_en.clone(),
+        category: def.category.clone(),
+        category_ru: def.category_ru.clone(),
+        category_en: def.category_en.clone(),
+        unlocked,
     }
 }
 
@@ -574,14 +700,23 @@ fn g_field(key: &str, label: &str, val: Option<&Value>, soft: f64, hard: f64) ->
     }
 }
 
-fn item_view(it: &Value, group: &str, label: &str, index: usize) -> Option<ItemView> {
+fn item_view(it: &Value, group: &str, label: &str, index: usize, loc: Option<&Dl1Loc>) -> Option<ItemView> {
     let obj = it.as_object()?;
     let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if name.is_empty() {
         return None;
     }
     let (category, category_ru, category_en, type_ru, type_en) = classify_item(&name, None);
-    let display = prettify_identifier(&name);
+    let fallback = prettify_identifier(&name);
+    let display_ru = loc
+        .and_then(|l| l.item_name(&name, "ru"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback.clone());
+    let display_en = loc
+        .and_then(|l| l.item_name(&name, "en"))
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| fallback.clone());
+    let display = display_ru.clone();
     let id = obj.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
     let quantity = obj.get("quantity").and_then(|v| v.as_i64());
     let condition = obj.get("condition").and_then(|v| v.as_f64());
@@ -623,8 +758,8 @@ fn item_view(it: &Value, group: &str, label: &str, index: usize) -> Option<ItemV
 
     let mut ru = BTreeMap::new();
     let mut en = BTreeMap::new();
-    ru.insert("name".to_string(), display.clone());
-    en.insert("name".to_string(), display.clone());
+    ru.insert("name".to_string(), display_ru);
+    en.insert("name".to_string(), display_en);
     ru.insert("type".to_string(), type_ru.clone());
     en.insert("type".to_string(), type_en.clone());
     if !color.is_empty() {
@@ -725,6 +860,9 @@ mod tests {
             }),
             source_path: PathBuf::from("sample.sav"),
             helper: PathBuf::from("editor.exe"),
+            loc: None,
+            appearances: None,
+            cosmetics_dirty: false,
         }
     }
 
