@@ -1330,7 +1330,8 @@
   }
 
   function dl1TreeHtml(branch, map) {
-    const P = 18, W = 134, H = 98, GX = 14, GY = 12;
+    const wide = branch.key === "legend";
+    const P = 18, W = wide ? 300 : 134, H = wide ? 88 : 98, GX = wide ? 40 : 14, GY = 12;
     const stepX = W + GX, stepY = H + GY;
     const width = P * 2 + branch.cols * W + (branch.cols - 1) * GX;
     const height = P * 2 + branch.rows * H + (branch.rows - 1) * GY;
