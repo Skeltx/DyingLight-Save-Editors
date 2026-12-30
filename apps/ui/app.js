@@ -1232,6 +1232,39 @@
     return { learned, total, pct: total ? Math.round((learned / total) * 100) : 0 };
   }
 
+  function dl1LegendLevel(skills) {
+    const vals = skills
+      .filter((s) => /^AutoSkill_LegendLevel\d+$/.test(s.name))
+      .map((s) => ({ s, n: Number(s.name.replace(/\D+/g, "")) }));
+    if (!vals.length) return 0;
+    const maxEntry = Math.max(...vals.map((v) => v.n));
+    const learned = vals.filter((v) => dl1SkillPoints(v.s) > 0).map((v) => v.n);
+    if (!learned.length) return 0;
+    const top = Math.max(...learned);
+    // In saves without the 250 threshold entry, the top 225 tier is the maximum legend level 250.
+    if (top === maxEntry && maxEntry <= 225) return 250;
+    return top;
+  }
+
+  function dl1LegendProgress(skills) {
+    const level = dl1LegendLevel(skills);
+    return { learned: level, total: 250, pct: Math.round((level / 250) * 100) };
+  }
+
+  function dl1SetLegendLevel(level) {
+    if (readOnly()) return;
+    const target = Math.max(0, Math.min(250, Math.round(Number(level) || 0)));
+    for (const s of S.view.skills || []) {
+      const m = /^AutoSkill_LegendLevel(\d+)$/.exec(s.name);
+      if (!m || !s.editable) continue;
+      const tier = Number(m[1]);
+      const want = tier <= target ? "1" : "0";
+      if (String(s.points) === want) skillDirty.delete(s.uid);
+      else skillDirty.set(s.uid, want);
+    }
+    render();
+  }
+
   function dl1SetBranchCount(branchKey, count) {
     if (readOnly()) return;
     const branch = DL1_SKILL_TREES.find((b) => b.key === branchKey);
@@ -1382,15 +1415,12 @@
     const thresholds = skills
       .filter((s) => /^AutoSkill_LegendLevel\d+$/.test(s.name))
       .sort((a, b) => Number(a.name.replace(/\D+/g, "")) - Number(b.name.replace(/\D+/g, "")));
-    const legendMax = thresholds.reduce((m, s) => {
-      const n = Number(s.name.replace(/\D+/g, ""));
-      return dl1SkillPoints(s) > 0 ? Math.max(m, n) : m;
-    }, 0);
+    const legendLevel = dl1LegendLevel(skills);
     const legendCount = skills.filter((s) => /^LegendSkill_/.test(s.name) && dl1SkillPoints(s) > 0).length;
 
     if (!S.skillBranch || !DL1_SKILL_TREES.some((b) => b.key === S.skillBranch)) S.skillBranch = DL1_SKILL_TREES[0].key;
     const branch = DL1_SKILL_TREES.find((b) => b.key === S.skillBranch);
-    const stats = dl1BranchStats(branch, map);
+    const stats = branch.key === "legend" ? dl1LegendProgress(skills) : dl1BranchStats(branch, map);
 
     const mapped = new Set();
     for (const b of DL1_SKILL_TREES) for (const n of b.nodes) mapped.add(n.name);
@@ -1400,7 +1430,7 @@
 
     let html = `<div class="sk-tabs" role="tablist" aria-label="Ветки навыков">`;
     for (const b of DL1_SKILL_TREES) {
-      const st = dl1BranchStats(b, map);
+      const st = b.key === "legend" ? dl1LegendProgress(skills) : dl1BranchStats(b, map);
       const active = b.key === branch.key;
       html += `<button class="sk-tab ${active ? "active" : ""}" role="tab" aria-selected="${active ? "true" : "false"}" data-action="skill-branch" data-branch="${b.key}">
         <span class="sk-tab-ico">${DL1_BRANCH_ICONS[b.key] || "◆"}</span>
@@ -1413,17 +1443,32 @@
     }
     html += `</div>`;
 
-    let countOptions = "";
-    for (let i = 0; i <= stats.total; i++) {
-      countOptions += `<option value="${i}" ${i === stats.learned ? "selected" : ""}>${i}</option>`;
+    let countControl = "";
+    if (branch.key === "legend") {
+      let opts = "";
+      for (let i = 0; i <= 250; i += 25) {
+        opts += `<option value="${i}" ${i === legendLevel ? "selected" : ""}>${i}</option>`;
+      }
+      countControl = readOnly()
+        ? `<span class="group-count">Уровень легенды ${legendLevel} / 250</span>`
+        : `<label class="sk-count" title="Уровень легенды 0…250. Порог 225 в сейвах без записи 250 считается максимальным уровнем 250.">
+            <span class="sk-count-label">Уровень легенды</span>
+            <select class="input sk-count-select" data-legend-level="1" aria-label="Уровень легенды">${opts}</select>
+            <span class="sk-count-total">/ 250</span>
+          </label>`;
+    } else {
+      let countOptions = "";
+      for (let i = 0; i <= stats.total; i++) {
+        countOptions += `<option value="${i}" ${i === stats.learned ? "selected" : ""}>${i}</option>`;
+      }
+      countControl = readOnly()
+        ? `<span class="group-count">${stats.learned} / ${stats.total} изучено</span>`
+        : `<label class="sk-count" title="Сколько навыков в этой ветке изучено">
+            <span class="sk-count-label">Изучено</span>
+            <select class="input sk-count-select" data-skill-count="${branch.key}" aria-label="Количество изученных навыков в ветке ${esc(branch.label)}">${countOptions}</select>
+            <span class="sk-count-total">/ ${stats.total}</span>
+          </label>`;
     }
-    const countControl = readOnly()
-      ? `<span class="group-count">${stats.learned} / ${stats.total} изучено</span>`
-      : `<label class="sk-count" title="Сколько навыков в этой ветке изучено">
-          <span class="sk-count-label">Изучено</span>
-          <select class="input sk-count-select" data-skill-count="${branch.key}" aria-label="Количество изученных навыков в ветке ${esc(branch.label)}">${countOptions}</select>
-          <span class="sk-count-total">/ ${stats.total}</span>
-        </label>`;
 
     html += `<div class="card sk-tree-card">
       <div class="card-head">
@@ -1466,7 +1511,7 @@
       </div>
       <div class="skill-summary">
         <div class="skill-stat"><div class="skill-stat-value">${learned} / ${base.length}</div><div class="skill-stat-label">Навыков изучено</div></div>
-        <div class="skill-stat"><div class="skill-stat-value">${legendMax ? `${legendMax} / 250` : "—"}</div><div class="skill-stat-label">Достигнутый порог легенды</div></div>
+        <div class="skill-stat"><div class="skill-stat-value">${legendLevel ? `${legendLevel} / 250` : "—"}</div><div class="skill-stat-label">Уровень легенды</div></div>
         <div class="skill-stat"><div class="skill-stat-value">${legendCount} / 10</div><div class="skill-stat-label">Легендарных навыков прокачано</div></div>
       </div>
     </div>`;
@@ -2917,6 +2962,8 @@
       if (list) list.innerHTML = ilItemsHtml();
     } else if (t.hasAttribute && t.hasAttribute("data-skill-count")) {
       dl1SetBranchCount(t.dataset.skillCount, t.value);
+    } else if (t.hasAttribute && t.hasAttribute("data-legend-level")) {
+      dl1SetLegendLevel(t.value);
     } else if (t.hasAttribute && t.hasAttribute("data-il-item")) {
       const uid = t.dataset.ilItem;
       if (t.checked) S.il.selected.add(uid);
