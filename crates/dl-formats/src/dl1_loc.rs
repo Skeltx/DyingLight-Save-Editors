@@ -3,10 +3,10 @@
 //! is bundled with the editor; if the paks are unavailable every lookup falls
 //! back to a prettified internal identifier.
 
-use dl_core::prettify_identifier;
+use dl_core::{classify_item, prettify_identifier};
 use flate2::read::DeflateDecoder;
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,24 @@ pub struct AppearanceDef {
     pub order: usize,
 }
 
+/// A named internal identifier with Russian and English display names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NamedDef {
+    pub internal: String,
+    pub name_ru: String,
+    pub name_en: String,
+}
+
+/// A DL1 item prototype from `validitemids.scr`.
+#[derive(Clone, Debug, Default)]
+pub struct ProtoDef {
+    pub id: i32,
+    pub internal: String,
+    pub name_ru: String,
+    pub name_en: String,
+    pub category: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Dl1Loc {
     texts_ru: HashMap<String, String>,
@@ -37,6 +55,14 @@ pub struct Dl1Loc {
     lower_en: HashMap<String, String>,
     pub player_apps: Vec<AppearanceDef>,
     pub vehicle_apps: Vec<AppearanceDef>,
+    /// Blueprint/craft-plan definitions (`Craftplan_*`) with localized names.
+    pub craftplans: Vec<NamedDef>,
+    /// Weapon upgrade definitions (`Craft_Upgrade_*`) with localized names.
+    pub upgrades: Vec<NamedDef>,
+    /// All item prototypes from `validitemids.scr`, deduplicated by internal name.
+    pub item_catalog: Vec<ProtoDef>,
+    /// Ammunition prototypes (Bullet_*/Ammo_*) for weapon `ammoId`.
+    pub ammo: Vec<ProtoDef>,
 }
 
 impl Dl1Loc {
@@ -68,7 +94,12 @@ impl Dl1Loc {
             lower_en,
             player_apps: Vec::new(),
             vehicle_apps: Vec::new(),
+            craftplans: Vec::new(),
+            upgrades: Vec::new(),
+            item_catalog: Vec::new(),
+            ammo: Vec::new(),
         };
+        load_item_lists(&data0, &mut loc);
         load_appearances(&data0, &mut loc);
         Some(loc)
     }
@@ -205,6 +236,97 @@ fn parse_args(raw: &str) -> Vec<String> {
         .map(|a| a.trim().trim_matches('"').trim().to_string())
         .filter(|a| !a.is_empty())
         .collect()
+}
+
+fn sort_named(list: &mut Vec<NamedDef>) {
+    list.sort_by(|a, b| {
+        a.name_ru
+            .to_lowercase()
+            .cmp(&b.name_ru.to_lowercase())
+            .then_with(|| a.internal.cmp(&b.internal))
+    });
+}
+
+fn sort_protos(list: &mut Vec<ProtoDef>) {
+    list.sort_by(|a, b| {
+        a.name_ru
+            .to_lowercase()
+            .cmp(&b.name_ru.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.internal.cmp(&b.internal))
+    });
+}
+
+fn load_item_lists(z: &PakZip, loc: &mut Dl1Loc) {
+    // Blueprints and weapon upgrades come from localization keys:
+    // Craftplan_<Name>_N and Craft_Upgrade_<Name>_N.
+    let mut keys: HashSet<String> = HashSet::new();
+    keys.extend(loc.texts_ru.keys().cloned());
+    keys.extend(loc.texts_en.keys().cloned());
+    let mut craft: BTreeMap<String, NamedDef> = BTreeMap::new();
+    let mut upgrades: BTreeMap<String, NamedDef> = BTreeMap::new();
+    for key in keys {
+        if !key.ends_with("_N") || key.len() <= 4 {
+            continue;
+        }
+        let low = key.to_lowercase();
+        let is_craft = low.starts_with("craftplan_");
+        let is_upgrade = low.starts_with("craft_upgrade_");
+        if !is_craft && !is_upgrade {
+            continue;
+        }
+        let internal = key[..key.len() - 2].to_string();
+        let target = if is_craft { &mut craft } else { &mut upgrades };
+        target.entry(internal.clone()).or_insert_with(|| {
+            let fallback = prettify_identifier(&internal);
+            let name_ru = loc.find_text(&key, "ru").unwrap_or_else(|| fallback.clone());
+            let name_en = loc.find_text(&key, "en").unwrap_or_else(|| fallback.clone());
+            NamedDef { internal, name_ru, name_en }
+        });
+    }
+    loc.craftplans = craft.into_values().collect();
+    sort_named(&mut loc.craftplans);
+    loc.upgrades = upgrades.into_values().collect();
+    sort_named(&mut loc.upgrades);
+
+    // Item prototypes with prototype IDs come from validitemids.scr in Data0.pak.
+    // The game lists a few variants per name (pristine/damaged); keep the first
+    // ID, which is the pristine item (matching unmodified saves).
+    let Some(entry) = z
+        .names()
+        .into_iter()
+        .find(|n| n.to_lowercase().ends_with("validitemids.scr"))
+    else {
+        return;
+    };
+    let Some(bytes) = z.read_entry(&entry) else { return };
+    let text = String::from_utf8_lossy(&bytes);
+    let Ok(re) = Regex::new(r#"Item\s*\(\s*(\d+)\s*,\s*"([^"]+)"\s*\)"#) else {
+        return;
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut items: Vec<ProtoDef> = Vec::new();
+    for cap in re.captures_iter(&text) {
+        let Ok(id) = cap[1].parse::<i32>() else { continue };
+        let internal = cap[2].to_string();
+        if internal.is_empty() || !seen.insert(internal.clone()) {
+            continue;
+        }
+        let fallback = prettify_identifier(&internal);
+        let name_ru = loc.item_name(&internal, "ru").unwrap_or_else(|| fallback.clone());
+        let name_en = loc.item_name(&internal, "en").unwrap_or_else(|| fallback.clone());
+        let category = classify_item(&internal, None).0;
+        items.push(ProtoDef { id, internal, name_ru, name_en, category });
+    }
+    sort_protos(&mut items);
+    // `ammoId` in saves points at Bullet_* prototypes (Bullet_Pistol, Bullet_Rifle,
+    // Bullet_Shotgun, arrow/bolt/toy-gun variants).
+    loc.ammo = items
+        .iter()
+        .filter(|p| p.internal.to_lowercase().contains("bullet"))
+        .cloned()
+        .collect();
+    loc.item_catalog = items;
 }
 
 /// Skip whitespace and comments between `Appearance(...)` and its `{`.
@@ -554,8 +676,20 @@ mod tests {
             loc.player_apps.len(),
             loc.vehicle_apps.len()
         );
+        eprintln!(
+            "loaded item lists: craftplans={} upgrades={} catalog={} ammo={}",
+            loc.craftplans.len(),
+            loc.upgrades.len(),
+            loc.item_catalog.len(),
+            loc.ammo.len()
+        );
         assert!(loc.player_apps.len() >= 150, "player apps: {}", loc.player_apps.len());
         assert!(loc.vehicle_apps.len() >= 95, "vehicle apps: {}", loc.vehicle_apps.len());
+        assert!(loc.craftplans.len() >= 200, "craftplans: {}", loc.craftplans.len());
+        assert!(loc.upgrades.len() >= 20, "upgrades: {}", loc.upgrades.len());
+        assert!(loc.item_catalog.len() >= 2000, "item catalog: {}", loc.item_catalog.len());
+        assert!(loc.ammo.iter().any(|p| p.internal == "Bullet_Shotgun"), "ammo list missing Bullet_Shotgun");
+        assert!(loc.upgrades.iter().any(|u| u.internal == "Craft_Upgrade_DamL2DurL2BalL2" && !u.name_ru.is_empty()));
         assert!(loc.item_name("Melee_Expcalibur", "en").is_some());
         assert!(loc.item_name("Melee_Expcalibur", "ru").is_some());
         // IDs are unique and sorted.

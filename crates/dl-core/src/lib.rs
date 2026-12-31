@@ -113,14 +113,51 @@ pub fn profile(game: GameId) -> GameProfile {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ItemChoice {
+    pub value: String,
+    pub label_ru: String,
+    pub label_en: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ItemField {
     pub key: String,
     pub label: String,
-    pub kind: String, // "int" | "float" | "text"
+    pub kind: String, // "int" | "float" | "text" | "select" | "sockets"
     pub value: String,
     pub soft_max: Option<f64>,
     pub hard_max: Option<f64>,
     pub hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<ItemChoice>,
+}
+
+/// One DL1 item prototype from the installed game's `validitemids.scr`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Dl1CatalogItem {
+    pub id: i32,
+    pub internal: String,
+    pub name_ru: String,
+    pub name_en: String,
+    pub category: String,
+}
+
+/// A named DL1 script identifier (blueprint / weapon upgrade) with localized names.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Dl1NamedOption {
+    pub internal: String,
+    pub name_ru: String,
+    pub name_en: String,
+}
+
+/// Options for DL1 item editing, read at runtime from the installed game.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Dl1ItemOptions {
+    pub available: bool,
+    pub catalog: Vec<Dl1CatalogItem>,
+    pub craftplans: Vec<Dl1NamedOption>,
+    pub upgrades: Vec<Dl1NamedOption>,
+    pub ammo: Vec<Dl1CatalogItem>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -567,12 +604,14 @@ pub fn classify_item(raw_name: &str, tab: Option<&str>) -> (String, String, Stri
         || n.contains("flamethrower")
         || n.contains("grenadelauncher")
         || n.contains("_smg_")
-        || n.ends_with("_bow");
+        || n.ends_with("_bow")
+        || n.starts_with("bow_");
 
     let weapon_name = n.starts_with("weapon_")
         || n.starts_with("wpn_")
         || n.contains("_wpn_")
         || n.starts_with("melee_")
+        || n.contains("_melee_")
         || n.starts_with("easteregg_")
         || n.starts_with("harpoon_");
     let weapon_tab = tab_l == "melee" || tab_l == "firearm" || tab_l == "weapons";

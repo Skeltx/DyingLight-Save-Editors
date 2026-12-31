@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file. The format is b
 
 [Русский](CHANGELOG.md) | **English**
 
+## [0.1.2-alpha] — 2026-12-31
+
+Extended Dying Light 1 weapon and item editor: rarity, blueprints, upgrade slots, ammo type and replacing an item from the game's catalog.
+
+### Added
+
+- **DL1 · item rarity:** a drop-down with `white / green / blue / violet / orange / platinum` (`attributes.color`) replacing the previous incorrect rarity names.
+- **DL1 · blueprint:** choose `craftPlan` from `Craftplan_*` (268 entries from the installed game's localization) or none (`None`).
+- **DL1 · upgrade slots:** edit `upgradeSockets` — up to 6 slots, add and remove entries, pick `Craft_Upgrade_*` upgrades with localized names (for example “Clicker” / «Щелкун») or empty `None` slots.
+- **DL1 · ammo:** an `ammoId` field for weapons — choose `Bullet_*` ammo from `validitemids.scr` or none (`-1`).
+- **DL1 · item catalog:** search and pick a prototype from the installed game's `validitemids.scr` (2550 unique names, 1339 localized), replacing the internal name and numeric ID in one action; the list is read locally from game paks and is not bundled.
+- **DL1 · display and hints:** localized socket and blueprint names in the item card, blueprint and ammo in stats, Russian and English editor field labels.
+
+### Changed
+
+- DL1 item edits are validated as one batch before writing: a bad value never leaves partial changes behind.
+- Large lists (blueprints, upgrades, ammo) are fetched once via a separate command instead of being repeated for every item in a save.
+- Application version bumped to **0.1.2**.
+
+### Verified
+
+- `cargo test --workspace --locked` — 32 tests: 12 in `dl-app-core`, 7 in `dl-core`, 10 in `dl-formats`, 3 integration round-trips.
+- Round-trip on a copy of a real DL1 save (`DL_TEST_SAVE_DL1`): rarity, blueprint, upgrade slots, ammo and prototype swap survive repacking.
+- Headless Chrome UI mock (52 checks), including the new editor fields and catalog.
+
 ## [0.1.1-alpha] — 2026-12-31
 
 UI and DL1 editor update: cosmetics, save swap, item-name language toggle and typed skill levels.
@@ -61,5 +86,6 @@ The first public alpha. Three standalone editors for Windows: Dying Light, Dying
 - Round-trips on copies of real DL1, DL2 and The Beast saves with `DL_TEST_SAVE_*` variables.
 - Portable exe and NSIS installer builds for all three editors; UI captured on real saves (see `docs/screenshots/`).
 
+[0.1.2-alpha]: https://github.com/Skeltx/DyingLight-Save-Editors/releases/tag/v0.1.2-alpha
 [0.1.1-alpha]: https://github.com/Skeltx/DyingLight-Save-Editors/releases/tag/v0.1.1-alpha
 [0.1.0-alpha]: https://github.com/Skeltx/DyingLight-Save-Editors/releases/tag/v0.1.0-alpha

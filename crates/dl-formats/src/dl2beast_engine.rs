@@ -213,11 +213,12 @@ impl Dl2Save {
                 soft_max: None,
                 hard_max: None,
                 hint: Some(format!("Новый ID должен быть не длиннее {max_id_len} байт (текущий слот {} байт). Список известных ID — в папке ids.", item.size)),
+                choices: vec![],
             },
-            ItemField { key: "level".into(), label: "Уровень (битовое поле)".into(), kind: "int".into(), value: ch.level_value.to_string(), soft_max: None, hard_max: Some(65535.0), hint: Some("Служебное битовое поле предмета; меняйте осознанно, значение 0…65535.".into()) },
-            ItemField { key: "seed".into(), label: "Сид".into(), kind: "int".into(), value: ch.seed_value.to_string(), soft_max: None, hard_max: Some(65535.0), hint: Some("Сид генерации статов, 0…65535.".into()) },
-            ItemField { key: "amount".into(), label: "Количество".into(), kind: "int".into(), value: ch.amount_value.to_string(), soft_max: None, hard_max: Some(4294967295.0), hint: Some("Количество (u32). У части предметов поле служебное — меняйте только у расходников и материалов.".into()) },
-            ItemField { key: "durability".into(), label: "Прочность".into(), kind: "float".into(), value: dur_s, soft_max: Some(1000.0), hard_max: Some(1e12), hint: Some("Текущая прочность (f32). Отрицательные и очень большие значения — служебные.".into()) },
+            ItemField { key: "level".into(), label: "Уровень (битовое поле)".into(), kind: "int".into(), value: ch.level_value.to_string(), soft_max: None, hard_max: Some(65535.0), hint: Some("Служебное битовое поле предмета; меняйте осознанно, значение 0…65535.".into()), choices: vec![] },
+            ItemField { key: "seed".into(), label: "Сид".into(), kind: "int".into(), value: ch.seed_value.to_string(), soft_max: None, hard_max: Some(65535.0), hint: Some("Сид генерации статов, 0…65535.".into()), choices: vec![] },
+            ItemField { key: "amount".into(), label: "Количество".into(), kind: "int".into(), value: ch.amount_value.to_string(), soft_max: None, hard_max: Some(4294967295.0), hint: Some("Количество (u32). У части предметов поле служебное — меняйте только у расходников и материалов.".into()), choices: vec![] },
+            ItemField { key: "durability".into(), label: "Прочность".into(), kind: "float".into(), value: dur_s, soft_max: Some(1000.0), hard_max: Some(1e12), hint: Some("Текущая прочность (f32). Отрицательные и очень большие значения — служебные.".into()), choices: vec![] },
         ];
 
         Some(ItemView {

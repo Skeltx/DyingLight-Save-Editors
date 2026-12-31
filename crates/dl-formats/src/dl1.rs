@@ -259,46 +259,112 @@ impl Dl1Save {
     }
 
     pub fn apply_item_edits(&mut self, edits: &[FieldEdit]) -> Result<(), String> {
+        // Validate and prepare every edit first so a bad value never leaves a
+        // half-applied batch in memory.
+        let mut prepared: Vec<(String, usize, String, Value)> = Vec::new();
         for e in edits {
             let (group, idx_s) = e.uid.rsplit_once(':').ok_or_else(|| format!("Некорректный uid: {}", e.uid))?;
             let idx: usize = idx_s.parse().map_err(|_| format!("Некорректный индекс: {}", e.uid))?;
-            let arr = self
+            let existed = self
                 .json
-                .pointer_mut(&pointer(group))
-                .and_then(|v| v.as_array_mut())
-                .ok_or_else(|| format!("Группа не найдена: {group}"))?;
-            let obj = arr.get_mut(idx).and_then(|v| v.as_object_mut()).ok_or_else(|| format!("Предмет не найден: {}", e.uid))?;
-            match e.key.as_str() {
+                .pointer(&pointer(group))
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.get(idx))
+                .and_then(|v| v.as_object())
+                .is_some();
+            if !existed {
+                return Err(format!("Предмет не найден: {}", e.uid));
+            }
+            let key = e.key.as_str();
+            let value = match key {
                 "quantity" => {
                     let v: i64 = e.value.trim().parse().map_err(|_| "Количество должно быть целым числом".to_string())?;
                     if v < i64::MIN / 2 || v > 2_147_483_647 {
                         return Err("Количество вне допустимого диапазона".into());
                     }
-                    obj.insert("quantity".into(), json!(v));
+                    json!(v)
                 }
                 "condition" => {
                     let v: f64 = e.value.trim().replace(',', ".").parse().map_err(|_| "Прочность должна быть числом".to_string())?;
                     if !v.is_finite() || v < -1e12 || v > 1e12 {
                         return Err("Прочность вне допустимого диапазона".into());
                     }
-                    obj.insert("condition".into(), json!(v));
+                    json!(v)
+                }
+                "color" => {
+                    let v = e.value.trim();
+                    if v.is_empty() || v.len() > 32 || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                        return Err("Некорректное значение редкости".into());
+                    }
+                    json!(v)
+                }
+                "craftPlan" => {
+                    let raw = e.value.trim();
+                    let v = if raw.is_empty() { "None" } else { raw };
+                    if v.len() > 120 || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                        return Err("Некорректное имя чертежа".into());
+                    }
+                    json!(v)
+                }
+                "upgradeSockets" => {
+                    let mut list: Vec<String> = Vec::new();
+                    for token in e.value.split(',') {
+                        let t = token.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if t.len() > 120 || !t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                            return Err("Некорректное имя улучшения в слоте".into());
+                        }
+                        // Duplicates are intentional (real saves can repeat an upgrade).
+                        list.push(t.to_string());
+                    }
+                    if list.len() > 6 {
+                        return Err("У предмета не может быть больше 6 слотов улучшений".into());
+                    }
+                    json!(list)
+                }
+                "ammoId" => {
+                    let v: i64 = e.value.trim().parse().map_err(|_| "ID боеприпаса должен быть целым числом".to_string())?;
+                    if v < -1 || v > 2_147_483_647 {
+                        return Err("ID боеприпаса вне допустимого диапазона".into());
+                    }
+                    json!(v)
                 }
                 "id" => {
                     let v: i64 = e.value.trim().parse().map_err(|_| "ID должен быть целым числом".to_string())?;
-                    obj.insert("id".into(), json!(v));
+                    json!(v)
                 }
                 "repairs" => {
                     let v: i64 = e.value.trim().parse().map_err(|_| "Ремонты должны быть целым числом".to_string())?;
-                    obj.insert("repairs".into(), json!(v));
+                    json!(v)
                 }
                 "name" => {
                     let v = e.value.trim();
                     if v.is_empty() || v.len() > 120 {
                         return Err("Некорректное внутреннее имя предмета".into());
                     }
-                    obj.insert("name".into(), json!(v));
+                    json!(v)
                 }
                 other => return Err(format!("Поле {other} нельзя менять у предмета DL1")),
+            };
+            prepared.push((group.to_string(), idx, key.to_string(), value));
+        }
+        for (group, idx, key, value) in prepared {
+            let arr = self
+                .json
+                .pointer_mut(&pointer(&group))
+                .and_then(|v| v.as_array_mut())
+                .ok_or_else(|| format!("Группа не найдена: {group}"))?;
+            let obj = arr.get_mut(idx).and_then(|v| v.as_object_mut()).ok_or_else(|| format!("Предмет не найден: {group}:{idx}"))?;
+            if key == "color" {
+                let attrs = obj
+                    .entry("attributes")
+                    .or_insert_with(|| json!({ "color": "white", "unknown1": 0, "unknown2": 0 }));
+                let aobj = attrs.as_object_mut().ok_or_else(|| "Некорректная структура attributes".to_string())?;
+                aobj.insert("color".into(), value);
+            } else {
+                obj.insert(key, value);
             }
         }
         Ok(())
@@ -700,6 +766,36 @@ fn g_field(key: &str, label: &str, val: Option<&Value>, soft: f64, hard: f64) ->
     }
 }
 
+const DL1_RARITIES: &[(&str, &str, &str)] = &[
+    ("white", "Обычный", "Common"),
+    ("green", "Необычный", "Uncommon"),
+    ("blue", "Редкий", "Rare"),
+    ("violet", "Эпический", "Epic"),
+    ("orange", "Легендарный", "Legendary"),
+    ("platinum", "Платиновый", "Platinum"),
+];
+
+fn rarity_label(color: &str, ru: bool) -> Option<&'static str> {
+    for (val, label_ru, label_en) in DL1_RARITIES {
+        if *val == color {
+            return Some(if ru { label_ru } else { label_en });
+        }
+    }
+    if color == "gold" {
+        return Some(if ru { "Золотой" } else { "Gold" });
+    }
+    None
+}
+
+fn socket_label(loc: Option<&Dl1Loc>, internal: &str, lang: &str) -> String {
+    if internal == "None" {
+        return if lang == "ru" { "— пусто —".into() } else { "— empty —".into() };
+    }
+    loc.and_then(|l| l.upgrades.iter().find(|u| u.internal == internal))
+        .map(|u| if lang == "ru" { u.name_ru.clone() } else { u.name_en.clone() })
+        .unwrap_or_else(|| prettify_identifier(internal))
+}
+
 fn item_view(it: &Value, group: &str, label: &str, index: usize, loc: Option<&Dl1Loc>) -> Option<ItemView> {
     let obj = it.as_object()?;
     let name = obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -732,29 +828,16 @@ fn item_view(it: &Value, group: &str, label: &str, index: usize, loc: Option<&Dl
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
         .unwrap_or_default();
+    let craft_plan = obj
+        .get("craftPlan")
+        .and_then(|v| v.as_str())
+        .unwrap_or("None")
+        .to_string();
+    let craft_plan_eff = if craft_plan.trim().is_empty() { "None".to_string() } else { craft_plan.clone() };
+    let ammo_id = obj.get("ammoId").and_then(|v| v.as_i64()).unwrap_or(-1);
 
-    let rarity_ru = match color.as_str() {
-        "common" => "Обычный",
-        "uncommon" => "Необычный",
-        "rare" => "Редкий",
-        "epic" => "Эпический",
-        "legendary" => "Легендарный",
-        "platinum" => "Платиновый",
-        "gold" => "Золотой",
-        "" => "",
-        other => other,
-    };
-    let rarity_en = match color.as_str() {
-        "common" => "Common",
-        "uncommon" => "Uncommon",
-        "rare" => "Rare",
-        "epic" => "Epic",
-        "legendary" => "Legendary",
-        "platinum" => "Platinum",
-        "gold" => "Gold",
-        "" => "",
-        other => other,
-    };
+    let rarity_ru = if color.is_empty() { "" } else { rarity_label(&color, true).unwrap_or(color.as_str()) };
+    let rarity_en = if color.is_empty() { "" } else { rarity_label(&color, false).unwrap_or(color.as_str()) };
 
     let mut ru = BTreeMap::new();
     let mut en = BTreeMap::new();
@@ -780,9 +863,8 @@ fn item_view(it: &Value, group: &str, label: &str, index: usize, loc: Option<&Dl
         en.insert("repairs".to_string(), r.to_string());
     }
     if !sockets.is_empty() {
-        let s = sockets.iter().map(|x| prettify_identifier(x)).collect::<Vec<_>>().join(", ");
-        ru.insert("sockets".to_string(), s.clone());
-        en.insert("sockets".to_string(), s);
+        ru.insert("sockets".to_string(), sockets.iter().map(|x| socket_label(loc, x, "ru")).collect::<Vec<_>>().join(", "));
+        en.insert("sockets".to_string(), sockets.iter().map(|x| socket_label(loc, x, "en")).collect::<Vec<_>>().join(", "));
     }
     ru.insert("id".to_string(), id.to_string());
     en.insert("id".to_string(), id.to_string());
@@ -801,17 +883,60 @@ fn item_view(it: &Value, group: &str, label: &str, index: usize, loc: Option<&Dl
         let rarity_show = if rarity_ru.is_empty() { color.clone() } else { rarity_ru.to_string() };
         stats.push(("Редкость".to_string(), rarity_show));
     }
+    if craft_plan_eff != "None" {
+        let bp = loc
+            .and_then(|l| l.craftplans.iter().find(|c| c.internal == craft_plan_eff))
+            .map(|c| c.name_ru.clone())
+            .unwrap_or_else(|| prettify_identifier(&craft_plan_eff));
+        stats.push(("Чертёж".to_string(), bp));
+    }
     if !sockets.is_empty() {
-        stats.push(("Сокеты".to_string(), sockets.iter().map(|s| prettify_identifier(s)).collect::<Vec<_>>().join(", ")));
+        stats.push((
+            "Сокеты".to_string(),
+            sockets.iter().map(|s| socket_label(loc, s, "ru")).collect::<Vec<_>>().join(", "),
+        ));
+    }
+    if ammo_id > 0 {
+        let an = loc
+            .and_then(|l| l.ammo.iter().find(|a| a.id as i64 == ammo_id))
+            .map(|a| a.name_ru.clone())
+            .unwrap_or_else(|| format!("ID {ammo_id}"));
+        stats.push(("Боеприпасы".to_string(), an));
     }
 
-    let editable = vec![
-        ItemField { key: "quantity".into(), label: "Количество".into(), kind: "int".into(), value: quantity.map(|v| v.to_string()).unwrap_or_default(), soft_max: Some(9999.0), hard_max: Some(2_147_483_647.0), hint: Some("В обычном режиме игра ждёт небольшое число; режим «за рамками» разрешает вплоть до int32.".into()) },
-        ItemField { key: "condition".into(), label: "Прочность (condition)".into(), kind: "float".into(), value: condition.map(|v| format!("{v}")).unwrap_or_default(), soft_max: Some(100.0), hard_max: Some(1e12), hint: None },
-        ItemField { key: "repairs".into(), label: "Ремонты".into(), kind: "int".into(), value: repairs.map(|v| v.to_string()).unwrap_or_default(), soft_max: Some(99.0), hard_max: Some(2_147_483_647.0), hint: None },
-        ItemField { key: "id".into(), label: "Числовой ID".into(), kind: "int".into(), value: id.to_string(), soft_max: None, hard_max: Some(2_147_483_647.0), hint: None },
-        ItemField { key: "name".into(), label: "Внутреннее имя (ID предмета)".into(), kind: "text".into(), value: name.clone(), soft_max: None, hard_max: None, hint: Some("Меняйте только на существующее внутреннее имя предмета DL1, иначе игра может его не понять.".into()) },
+    // Choices for the editor modal, built from the installed game's scripts.
+    let mut color_choices: Vec<ItemChoice> = Vec::new();
+    if color.is_empty() {
+        color_choices.push(ItemChoice { value: String::new(), label_ru: "— нет —".into(), label_en: "— none —".into() });
+    }
+    for (val, ru_l, en_l) in DL1_RARITIES {
+        color_choices.push(ItemChoice { value: (*val).into(), label_ru: (*ru_l).into(), label_en: (*en_l).into() });
+    }
+    if !color.is_empty() && !color_choices.iter().any(|c| c.value == color) {
+        let label = if color == "gold" { "Золотой".to_string() } else { color.clone() };
+        let label_en = if color == "gold" { "Gold".to_string() } else { color.clone() };
+        color_choices.push(ItemChoice { value: color.clone(), label_ru: label, label_en });
+    }
+
+    // Large option lists (craft plans, upgrades, ammo) are delivered once by the
+    // `dl1_item_options` command; per-item views only carry small static choices
+    // so a save with hundreds of items stays lightweight.
+    let ammo_val = ammo_id.to_string();
+    let mut editable = vec![
+        ItemField { key: "color".into(), label: "Редкость (качество)".into(), kind: "select".into(), value: color.clone(), soft_max: None, hard_max: None, hint: Some("Цвет/качество предмета в сейве (white/green/blue/violet/orange/platinum).".into()), choices: color_choices },
+        ItemField { key: "craftPlan".into(), label: "Чертёж (blueprint)".into(), kind: "select".into(), value: craft_plan_eff.clone(), soft_max: None, hard_max: None, hint: Some("Чертёж, привязанный к предмету; «None» — без чертежа.".into()), choices: vec![] },
+        ItemField { key: "upgradeSockets".into(), label: "Слоты улучшений".into(), kind: "sockets".into(), value: sockets.join(","), soft_max: None, hard_max: Some(6.0), hint: Some("До 6 слотов. «Пусто» — пустой слот; можно добавлять и убирать улучшения (например, «Щелкун»).".into()), choices: vec![] },
     ];
+    if category == "weapon" || ammo_id > 0 {
+        editable.push(ItemField { key: "ammoId".into(), label: "Боеприпасы (ammoId)".into(), kind: "select".into(), value: ammo_val, soft_max: None, hard_max: None, hint: Some("ID прототипа патронов, которые заряжает оружие; «нет» = -1.".into()), choices: vec![] });
+    }
+    editable.extend([
+        ItemField { key: "condition".into(), label: "Прочность (condition)".into(), kind: "float".into(), value: condition.map(|v| format!("{v}")).unwrap_or_default(), soft_max: Some(100.0), hard_max: Some(1e12), hint: None, choices: vec![] },
+        ItemField { key: "repairs".into(), label: "Ремонты".into(), kind: "int".into(), value: repairs.map(|v| v.to_string()).unwrap_or_default(), soft_max: Some(99.0), hard_max: Some(2_147_483_647.0), hint: None, choices: vec![] },
+        ItemField { key: "quantity".into(), label: "Количество".into(), kind: "int".into(), value: quantity.map(|v| v.to_string()).unwrap_or_default(), soft_max: Some(9999.0), hard_max: Some(2_147_483_647.0), hint: Some("В обычном режиме игра ждёт небольшое число; режим «за рамками» разрешает вплоть до int32.".into()), choices: vec![] },
+        ItemField { key: "id".into(), label: "Числовой ID".into(), kind: "int".into(), value: id.to_string(), soft_max: None, hard_max: Some(2_147_483_647.0), hint: Some("ID прототипа из validitemids.scr. Удобнее выбирать предмет в каталоге ниже.".into()), choices: vec![] },
+        ItemField { key: "name".into(), label: "Внутреннее имя (ID предмета)".into(), kind: "text".into(), value: name.clone(), soft_max: None, hard_max: None, hint: Some("Меняйте только на существующее внутреннее имя предмета DL1, иначе игра может его не понять.".into()), choices: vec![] },
+    ]);
 
     Some(ItemView {
         uid: format!("{group}:{index}"),
@@ -900,5 +1025,94 @@ mod tests {
         assert!(save.apply_skill_edits(&[SkillEdit { uid: "bad:1".into(), points: 1 }]).is_err());
         // Failed edits must not change anything.
         assert_eq!(save.json.pointer("/player/skills/1/unknown/unknown001").and_then(|v| v.as_u64()), Some(77));
+    }
+
+    fn item_sample() -> Dl1Save {
+        let mut s = sample();
+        s.json["player"]["inventory"] = json!({
+            "items1": [{
+                "ammoId": 43,
+                "attributes": { "color": "white", "unknown1": 0, "unknown2": 0 },
+                "condition": 100.0,
+                "craftPlan": "None",
+                "id": 43,
+                "name": "Firearm_PistolASilenced",
+                "quantity": 10,
+                "repairs": 0,
+                "unknown": { "unknown002": 0, "unknown004": 0, "unknown006": false, "unknown007": false, "unknown008": 0 },
+                "upgradeSockets": []
+            }]
+        });
+        s
+    }
+
+    #[test]
+    fn item_view_exposes_rarity_blueprint_sockets_and_ammo() {
+        let save = item_sample();
+        let view = save.view(&profile(GameId::Dl1));
+        let it = view.items.first().expect("item view");
+        assert_eq!(it.list_fields_ru.get("rarity").map(String::as_str), Some("Обычный"));
+        let keys: Vec<&str> = it.editable.iter().map(|f| f.key.as_str()).collect();
+        for k in ["color", "craftPlan", "upgradeSockets", "ammoId", "condition", "repairs", "quantity", "id", "name"] {
+            assert!(keys.contains(&k), "missing editable field {k}: {keys:?}");
+        }
+        let color = it.editable.iter().find(|f| f.key == "color").unwrap();
+        assert_eq!(color.kind, "select");
+        assert!(color.choices.iter().any(|c| c.value == "platinum"));
+        let craft = it.editable.iter().find(|f| f.key == "craftPlan").unwrap();
+        assert_eq!(craft.value, "None");
+        assert!(craft.choices.is_empty(), "large blueprint list must come from dl1_item_options, not per item");
+        let sockets = it.editable.iter().find(|f| f.key == "upgradeSockets").unwrap();
+        assert_eq!(sockets.kind, "sockets");
+        assert_eq!(sockets.value, "");
+        let ammo = it.editable.iter().find(|f| f.key == "ammoId").unwrap();
+        assert_eq!(ammo.value, "43");
+    }
+
+    #[test]
+    fn apply_item_edits_updates_all_weapon_fields_atomically() {
+        let mut save = item_sample();
+        let uid = "player.inventory.items1:0";
+        save.apply_item_edits(&[
+            FieldEdit { uid: uid.into(), key: "color".into(), value: "violet".into() },
+            FieldEdit { uid: uid.into(), key: "craftPlan".into(), value: "Craftplan_PoisonBomb".into() },
+            FieldEdit { uid: uid.into(), key: "upgradeSockets".into(), value: "Craft_Upgrade_DamL2DurL2BalL2,None".into() },
+            FieldEdit { uid: uid.into(), key: "ammoId".into(), value: "44".into() },
+            FieldEdit { uid: uid.into(), key: "name".into(), value: "Firearm_RifleAGen".into() },
+            FieldEdit { uid: uid.into(), key: "id".into(), value: "12".into() },
+        ])
+        .unwrap();
+        let it = save.json.pointer("/player/inventory/items1/0").unwrap();
+        assert_eq!(it.pointer("/attributes/color").and_then(|v| v.as_str()), Some("violet"));
+        assert_eq!(it.get("craftPlan").and_then(|v| v.as_str()), Some("Craftplan_PoisonBomb"));
+        assert_eq!(
+            it.get("upgradeSockets").and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(it.get("ammoId").and_then(|v| v.as_i64()), Some(44));
+        assert_eq!(it.get("name").and_then(|v| v.as_str()), Some("Firearm_RifleAGen"));
+        assert_eq!(it.get("id").and_then(|v| v.as_i64()), Some(12));
+
+        // Clearing all sockets writes an empty array.
+        save.apply_item_edits(&[FieldEdit { uid: uid.into(), key: "upgradeSockets".into(), value: "".into() }]).unwrap();
+        assert_eq!(
+            save.json.pointer("/player/inventory/items1/0/upgradeSockets").and_then(|v| v.as_array()).map(|a| a.len()),
+            Some(0)
+        );
+
+        // A bad value in a batch must leave the save untouched.
+        let err = save.apply_item_edits(&[
+            FieldEdit { uid: uid.into(), key: "quantity".into(), value: "55".into() },
+            FieldEdit { uid: uid.into(), key: "color".into(), value: "bad color!".into() },
+        ]);
+        assert!(err.is_err());
+        assert_eq!(save.json.pointer("/player/inventory/items1/0/quantity").and_then(|v| v.as_i64()), Some(10));
+        assert_eq!(
+            save.json.pointer("/player/inventory/items1/0/attributes/color").and_then(|v| v.as_str()),
+            Some("violet")
+        );
+        let too_many = "None,None,None,None,None,None,None";
+        assert!(save.apply_item_edits(&[FieldEdit { uid: uid.into(), key: "upgradeSockets".into(), value: too_many.into() }]).is_err());
+        assert!(save.apply_item_edits(&[FieldEdit { uid: uid.into(), key: "ammoId".into(), value: "-2".into() }]).is_err());
     }
 }

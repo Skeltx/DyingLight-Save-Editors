@@ -41,6 +41,23 @@ fn dl1_edit_roundtrip() {
     let new_q = (orig_q.parse::<i64>().unwrap_or(1) + 3).to_string();
     save.apply_item_edits(&[FieldEdit { uid: first.uid.clone(), key: "quantity".into(), value: new_q.clone() }]).unwrap();
 
+    // DL1 extended item editing: rarity, blueprint, upgrade sockets, ammo type
+    // and prototype swap (name + numeric id).
+    let weapon = view
+        .items
+        .iter()
+        .find(|i| i.editable.iter().any(|f| f.key == "ammoId"))
+        .expect("dl1 weapon item with ammoId");
+    save.apply_item_edits(&[
+        FieldEdit { uid: weapon.uid.clone(), key: "color".into(), value: "orange".into() },
+        FieldEdit { uid: weapon.uid.clone(), key: "craftPlan".into(), value: "Craftplan_PoisonBomb".into() },
+        FieldEdit { uid: weapon.uid.clone(), key: "upgradeSockets".into(), value: "Craft_Upgrade_DamL2DurL2BalL2,None".into() },
+        FieldEdit { uid: weapon.uid.clone(), key: "ammoId".into(), value: "44".into() },
+        FieldEdit { uid: weapon.uid.clone(), key: "name".into(), value: "Firearm_Rifle_Retro".into() },
+        FieldEdit { uid: weapon.uid.clone(), key: "id".into(), value: "3211269".into() },
+    ])
+    .expect("dl1 extended item edit");
+
     let skill = view.skills.iter().find(|s| s.editable).expect("dl1 editable skill");
     assert!(view.skills.iter().any(|s| s.points > 0), "dl1 skill levels must be read from unknown001");
     assert!(view.skills.iter().any(|s| s.group_label == "Легенда" && s.name.starts_with("LegendSkill_")), "legend skills must be grouped");
@@ -60,6 +77,14 @@ fn dl1_edit_roundtrip() {
     assert_eq!(q2.value, new_q, "quantity edit must survive round-trip");
     let s2 = v2.skills.iter().find(|s| s.uid == skill.uid).expect("same skill after round-trip");
     assert_eq!(s2.points, new_points, "skill edit must survive round-trip");
+    let w2 = v2.items.iter().find(|i| i.uid == weapon.uid).expect("same weapon index after round-trip");
+    let field_val = |key: &str| w2.editable.iter().find(|f| f.key == key).map(|f| f.value.clone()).unwrap_or_default();
+    assert_eq!(field_val("color"), "orange", "rarity edit must survive round-trip");
+    assert_eq!(field_val("craftPlan"), "Craftplan_PoisonBomb", "blueprint edit must survive round-trip");
+    assert_eq!(field_val("upgradeSockets"), "Craft_Upgrade_DamL2DurL2BalL2,None", "socket edit must survive round-trip");
+    assert_eq!(field_val("ammoId"), "44", "ammo edit must survive round-trip");
+    assert_eq!(w2.name, "Firearm_Rifle_Retro", "prototype swap name must survive round-trip");
+    assert_eq!(field_val("id"), "3211269", "prototype swap id must survive round-trip");
     let _ = fs::remove_file(&path);
 }
 

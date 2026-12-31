@@ -1254,6 +1254,112 @@ a.author-badge:hover {
   color: var(--warn);
   font-weight: 700;
 }
+.field.field-wide {
+  grid-column: 1 / -1;
+}
+.edit-select {
+  width: 100%;
+}
+.socket-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.socket-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.socket-row .socket-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.socket-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.socket-empty {
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+/* ---------- DL1 item catalog picker ---------- */
+
+.dl1-picker {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+.dl1-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.dl1-picker-head .muted {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.dl1-picker-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dl1-picker-body.hidden {
+  display: none;
+}
+.dl1-picker-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  gap: 8px;
+}
+.dl1-cat-list {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+.dl1-cat-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.dl1-cat-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: rgba(24, 26, 32, 0.9);
+}
+.dl1-cat-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+.dl1-cat-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--faint);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
 
 /* ---------- Skills ---------- */
 

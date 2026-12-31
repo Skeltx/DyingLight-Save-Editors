@@ -1597,6 +1597,55 @@ fn item_catalog(state: State<'_, Mutex<AppState>>) -> Vec<CatalogTab> {
         .collect()
 }
 
+#[tauri::command]
+fn dl1_item_options(state: State<'_, Mutex<AppState>>) -> Dl1ItemOptions {
+    let st = state.lock().unwrap();
+    let Some(loc) = st.dl1_loc.as_ref() else {
+        return Dl1ItemOptions::default();
+    };
+    let catalog = loc
+        .item_catalog
+        .iter()
+        .map(|p| Dl1CatalogItem {
+            id: p.id,
+            internal: p.internal.clone(),
+            name_ru: p.name_ru.clone(),
+            name_en: p.name_en.clone(),
+            category: p.category.clone(),
+        })
+        .collect();
+    let ammo = loc
+        .ammo
+        .iter()
+        .map(|p| Dl1CatalogItem {
+            id: p.id,
+            internal: p.internal.clone(),
+            name_ru: p.name_ru.clone(),
+            name_en: p.name_en.clone(),
+            category: p.category.clone(),
+        })
+        .collect();
+    let craftplans = loc
+        .craftplans
+        .iter()
+        .map(|c| Dl1NamedOption {
+            internal: c.internal.clone(),
+            name_ru: c.name_ru.clone(),
+            name_en: c.name_en.clone(),
+        })
+        .collect();
+    let upgrades = loc
+        .upgrades
+        .iter()
+        .map(|u| Dl1NamedOption {
+            internal: u.internal.clone(),
+            name_ru: u.name_ru.clone(),
+            name_en: u.name_en.clone(),
+        })
+        .collect();
+    Dl1ItemOptions { available: true, catalog, craftplans, upgrades, ammo }
+}
+
 // ---------------------------------------------------------------------------
 // App builder
 // ---------------------------------------------------------------------------
@@ -1641,6 +1690,7 @@ pub fn builder(game: GameId) -> tauri::Builder<tauri::Wry> {
             export_backup,
             update_settings,
             item_catalog,
+            dl1_item_options,
         ])
 }
 

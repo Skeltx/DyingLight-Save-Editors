@@ -38,6 +38,9 @@
     presets: [],
     catalog: null,
     catalogPromise: null,
+    dl1Options: null,
+    dl1OptionsPromise: null,
+    dl1Pick: { q: "", cat: "all" },
     inv: { q: "", group: "all", cat: "all", section: "all", lang: "ru" },
     il: { selected: new Set(), fields: new Set(), language: "ru", format: "lines", q: "", cat: "all" },
     ilConfigured: false,
@@ -485,6 +488,21 @@
     return S.catalogPromise;
   }
 
+  async function ensureDl1Options() {
+    if (S.dl1Options) return S.dl1Options;
+    if (S.dl1OptionsPromise) return S.dl1OptionsPromise;
+    S.dl1OptionsPromise = invoke("dl1_item_options")
+      .then((o) => {
+        S.dl1Options = o || { available: false, catalog: [], craftplans: [], upgrades: [], ammo: [] };
+        return S.dl1Options;
+      })
+      .catch(() => {
+        S.dl1Options = { available: false, catalog: [], craftplans: [], upgrades: [], ammo: [] };
+        return S.dl1Options;
+      });
+    return S.dl1OptionsPromise;
+  }
+
   // ---------------------------------------------------------------------
   // Rendering: dispatcher
   // ---------------------------------------------------------------------
@@ -773,8 +791,20 @@
     quantity: "Quantity",
     condition: "Condition (durability)",
     repairs: "Repairs",
+    color: "Rarity (quality)",
+    craftPlan: "Blueprint (craft plan)",
+    upgradeSockets: "Upgrade slots",
+    ammoId: "Ammo (ammoId)",
     id: "Numeric ID",
     name: "Internal item name (item ID)",
+  };
+  const DL1_CAT_LABELS = {
+    weapon: ["Оружие", "Weapons"],
+    armor: ["Броня", "Armor"],
+    consumable: ["Расходники", "Consumables"],
+    ammo: ["Патроны", "Ammo"],
+    craft: ["Материалы и чертежи", "Craft items"],
+    other: ["Другое", "Other"],
   };
 
   function invLang() {
@@ -1115,12 +1145,151 @@
     return S.view ? S.view.items.find((i) => i.uid === uid) : null;
   }
 
+  function dl1ChoiceLabel(c) {
+    const en = invLang() === "en";
+    return en ? c.label_en || c.label_ru || c.value : c.label_ru || c.label_en || c.value;
+  }
+
+  function dl1ChoicesForField(f) {
+    if (f.choices && f.choices.length) return f.choices.slice();
+    const o = S.dl1Options || {};
+    const list = [];
+    if (f.key === "craftPlan") {
+      list.push({ value: "None", label_ru: "— нет —", label_en: "— none —" });
+      for (const c of o.craftplans || []) {
+        list.push({ value: c.internal, label_ru: c.name_ru || c.internal, label_en: c.name_en || c.internal });
+      }
+    } else if (f.key === "ammoId") {
+      list.push({ value: "-1", label_ru: "— нет —", label_en: "— none —" });
+      for (const a of o.ammo || []) {
+        const val = String(a.id);
+        if (!list.some((x) => x.value === val)) {
+          list.push({ value: val, label_ru: a.name_ru || a.internal, label_en: a.name_en || a.internal });
+        }
+      }
+    }
+    if (!list.some((c) => String(c.value) === String(f.value))) {
+      list.unshift({ value: f.value, label_ru: f.value, label_en: f.value });
+    }
+    return list;
+  }
+
+  function dl1CatLabel(cat) {
+    const l = DL1_CAT_LABELS[cat];
+    if (!l) return cat || "";
+    return invLang() === "en" ? l[1] : l[0];
+  }
+
+  function dl1SocketOptionsHtml(selected) {
+    const en = invLang() === "en";
+    const list = [{ value: "None", label_ru: "— пусто —", label_en: "— empty —" }];
+    const up = (S.dl1Options && S.dl1Options.upgrades) || [];
+    for (const u of up) list.push({ value: u.internal, label_ru: u.name_ru || u.internal, label_en: u.name_en || u.internal });
+    if (!list.some((c) => c.value === selected)) list.push({ value: selected, label_ru: selected, label_en: selected });
+    return list
+      .map((c) => `<option value="${esc(c.value)}" ${c.value === selected ? "selected" : ""}>${esc(en ? c.label_en || c.label_ru : c.label_ru || c.label_en)}</option>`)
+      .join("");
+  }
+
+  function dl1SocketRowsHtml(values) {
+    const en = invLang() === "en";
+    if (!values.length) return `<div class="muted socket-empty">${en ? "No upgrade slots" : "Слотов улучшений нет"}</div>`;
+    return values
+      .map(
+        (v, i) => `<div class="socket-row">
+          <select class="input socket-select" data-socket-select>${dl1SocketOptionsHtml(v)}</select>
+          <button type="button" class="btn small danger" data-action="socket-remove" data-index="${i}" title="${en ? "Remove slot" : "Убрать слот"}">×</button>
+        </div>`
+      )
+      .join("");
+  }
+
+  function currentSocketValues() {
+    return $$(".modal [data-socket-select]").map((s) => s.value);
+  }
+
+  function setSocketValues(vals) {
+    const hidden = $('.modal input[data-edit-key="upgradeSockets"]');
+    if (!hidden) return;
+    hidden.value = vals.join(",");
+    const list = $(".modal [data-sockets]");
+    if (list) list.innerHTML = dl1SocketRowsHtml(vals);
+    const cnt = $(".modal [data-socket-count]");
+    if (cnt) cnt.textContent = `${vals.length} / 6`;
+  }
+
+  function dl1FilteredCatalog() {
+    const o = S.dl1Options || {};
+    const q = String(S.dl1Pick.q || "").trim().toLowerCase();
+    const cat = S.dl1Pick.cat || "all";
+    return (o.catalog || []).filter((p) => {
+      if (cat !== "all" && (p.category || "other") !== cat) return false;
+      if (!q) return true;
+      return [p.name_ru, p.name_en, p.internal, String(p.id)].some((x) => String(x || "").toLowerCase().includes(q));
+    });
+  }
+
+  function dl1CatalogListHtml() {
+    const en = invLang() === "en";
+    const all = dl1FilteredCatalog();
+    const shown = all.slice(0, 150);
+    if (!shown.length) return `<div class="empty" style="padding:16px">${en ? "Nothing matched the search." : "По запросу ничего не найдено."}</div>`;
+    const rows = shown
+      .map((p) => {
+        const name = en ? p.name_en || p.name_ru || p.internal : p.name_ru || p.name_en || p.internal;
+        return `<button type="button" class="dl1-cat-row" data-action="choose-dl1-item" data-name="${esc(p.internal)}" data-id="${p.id}">
+          <span class="dl1-cat-name">${esc(name)}</span>
+          <span class="dl1-cat-meta"><span class="tag">${esc(dl1CatLabel(p.category))}</span> ${esc(p.internal)} · ID ${p.id}</span>
+        </button>`;
+      })
+      .join("");
+    const more = all.length > shown.length
+      ? `<div class="field-hint">${en ? `Showing first ${shown.length} of ${all.length}; refine the search to narrow it down.` : `Показаны первые ${shown.length} из ${all.length}; уточните поиск, чтобы сузить список.`}</div>`
+      : "";
+    return rows + more;
+  }
+
+  function dl1PickerHtml() {
+    const en = invLang() === "en";
+    const o = S.dl1Options;
+    if (!o || !o.available || !(o.catalog || []).length) {
+      return `<div class="note warn">${
+        en
+          ? "Item catalog is unavailable: the Dying Light game folder with Data0/DataEn/DataRu.pak was not found. Set it in Settings."
+          : "Каталог предметов недоступен: не найдена папка игры Dying Light с Data0/DataEn/DataRu.pak. Укажите её в настройках."
+      }</div>`;
+    }
+    const cats = Array.from(new Set(o.catalog.map((p) => p.category || "other")));
+    const catOpts =
+      `<option value="all" ${S.dl1Pick.cat === "all" ? "selected" : ""}>${en ? "All categories" : "Все категории"}</option>` +
+      cats.map((c) => `<option value="${esc(c)}" ${S.dl1Pick.cat === c ? "selected" : ""}>${esc(dl1CatLabel(c))}</option>`).join("");
+    return `<div class="dl1-picker">
+      <div class="dl1-picker-head">
+        <div><b>${en ? "Item catalog" : "Каталог предметов"}</b>
+          <span class="muted">${en ? "Pick a prototype to replace the internal name and numeric ID, then press Apply." : "Выберите прототип, чтобы заменить внутреннее имя и числовой ID, затем нажмите «Применить»."}</span>
+        </div>
+        <button type="button" class="btn small" data-action="toggle-dl1-picker">${en ? "Choose from catalog" : "Выбрать из каталога"}</button>
+      </div>
+      <div class="dl1-picker-body hidden" id="dl1-picker-body">
+        <div class="dl1-picker-controls">
+          <input class="input" id="dl1-cat-q" value="${esc(S.dl1Pick.q)}" placeholder="${en ? "Search name or internal ID" : "Поиск: название или внутренний ID"}" autocomplete="off" spellcheck="false"/>
+          <select class="input" id="dl1-cat-cat">${catOpts}</select>
+        </div>
+        <div class="dl1-cat-list" id="dl1-cat-list">${dl1CatalogListHtml()}</div>
+        <div class="field-hint" id="dl1-pick-selected"></div>
+      </div>
+    </div>`;
+  }
+
   async function openItemEditor(uid) {
     const item = findItem(uid);
     if (!item) return;
     S.modal = { type: "item", uid };
     if (S.game !== "dl1") {
       await ensureCatalog();
+      if (!S.modal || S.modal.uid !== uid) return;
+    } else {
+      await ensureDl1Options();
       if (!S.modal || S.modal.uid !== uid) return;
     }
     const catalogHtml =
@@ -1138,17 +1307,52 @@
         if (f.hard_max != null) limits.push(`${en ? "max" : "максимум"} ${f.hard_max}`);
         const listAttr = f.key === "name" && S.game !== "dl1" ? `list="id-catalog"` : "";
         const label = (en && INV_FIELD_LABELS_EN[f.key]) || f.label;
-        return `<div class="field" data-field="${esc(f.key)}">
-          <label class="field-label">${esc(label)}
-            ${limits.length ? `<span class="field-limit">${esc(limits.join(" · "))}</span>` : ""}
+        const labelHtml = `<label class="field-label">${esc(label)}
+            ${limits.length && f.kind !== "sockets" ? `<span class="field-limit">${esc(limits.join(" · "))}</span>` : ""}
             <span class="over-tag hidden">${en ? "outside the usual limits" : "за рамками обычных лимитов"}</span>
-          </label>
+          </label>`;
+        const hintHtml = f.hint ? `<div class="field-hint">${esc(f.hint)}</div>` : "";
+        if (f.kind === "select") {
+          const choices =
+            S.game === "dl1"
+              ? dl1ChoicesForField(f)
+              : f.choices && f.choices.length
+              ? f.choices.slice()
+              : [{ value: f.value, label_ru: f.value, label_en: f.value }];
+          if (!choices.some((c) => String(c.value) === String(f.value))) {
+            choices.unshift({ value: f.value, label_ru: f.value, label_en: f.value });
+          }
+          const opts = choices
+            .map((c) => `<option value="${esc(c.value)}" ${String(c.value) === String(f.value) ? "selected" : ""}>${esc(dl1ChoiceLabel(c))}</option>`)
+            .join("");
+          return `<div class="field" data-field="${esc(f.key)}">
+            ${labelHtml}
+            <select class="input edit-select" data-edit-key="${esc(f.key)}" data-kind="select" data-original="${esc(f.value)}">${opts}</select>
+            ${hintHtml}
+          </div>`;
+        }
+        if (f.kind === "sockets") {
+          const cur = String(f.value || "").split(",").filter((x) => x.length);
+          return `<div class="field field-wide" data-field="${esc(f.key)}">
+            ${labelHtml}
+            <input type="hidden" data-edit-key="${esc(f.key)}" data-kind="sockets" data-original="${esc(f.value)}" value="${esc(f.value)}" />
+            <div class="socket-list" data-sockets>${dl1SocketRowsHtml(cur)}</div>
+            <div class="socket-actions">
+              <button type="button" class="btn small" data-action="socket-add">${en ? "+ Add slot" : "+ Добавить слот"}</button>
+              <span class="muted" data-socket-count>${cur.length} / 6</span>
+            </div>
+            ${hintHtml}
+          </div>`;
+        }
+        return `<div class="field" data-field="${esc(f.key)}">
+          ${labelHtml}
           <input class="input ${f.kind === "text" ? "mono" : ""}" data-edit-key="${esc(f.key)}" data-kind="${esc(f.kind)}" data-original="${esc(f.value)}" data-soft="${f.soft_max == null ? "" : f.soft_max}" data-hard="${f.hard_max == null ? "" : f.hard_max}" value="${esc(f.value)}" ${listAttr} autocomplete="off" spellcheck="false" />
-          ${f.hint ? `<div class="field-hint">${esc(f.hint)}</div>` : ""}
+          ${hintHtml}
         </div>`;
       })
       .join("");
     const stats = (item.stats || []).map((s) => `<span>${esc(s[0])}: <b>${esc(s[1])}</b></span>`).join(" ");
+    const pickerHtml = S.game === "dl1" ? dl1PickerHtml() : "";
     const body = `
       <div class="item-editor-head">
         <div class="item-ico">${item.icon ? `<img src="${esc(item.icon)}" alt=""/>` : glyphFor(item)}</div>
@@ -1164,6 +1368,7 @@
       </div>
       ${stats ? `<div class="note"><span class="item-stats">${stats}</span></div>` : ""}
       <div class="spacer"></div>
+      ${pickerHtml}
       <div class="form-grid">${fields || `<div class="note warn">${en ? "This item has no editable fields." : "У этого предмета нет редактируемых полей."}</div>`}</div>
       ${catalogHtml}`;
     const foot = `
@@ -1200,7 +1405,7 @@
     const item = findItem(uid);
     if (!item) return;
     const edits = [];
-    $$(".modal input[data-edit-key]").forEach((input) => {
+    $$(".modal [data-edit-key]").forEach((input) => {
       const key = input.dataset.editKey;
       const orig = input.dataset.original;
       const val = input.value.trim();
@@ -1215,7 +1420,7 @@
           throw new Error(`Поле «${key}»: ожидается число`);
         }
       }
-      edits.push({ uid, key, value: val.replace(",", ".") });
+      edits.push({ uid, key, value: kind === "float" ? val.replace(",", ".") : val });
     });
     if (!edits.length) {
       toast("Значения не изменились", "info", 2000);
@@ -3147,6 +3352,54 @@
       case "ask-delete-item":
         await deleteItemConfirmed(target.dataset.uid);
         break;
+      case "toggle-dl1-picker": {
+        const body = $("#dl1-picker-body");
+        if (body) {
+          body.classList.toggle("hidden");
+          if (!body.classList.contains("hidden")) {
+            const q = $("#dl1-cat-q");
+            if (q) q.focus();
+          }
+        }
+        break;
+      }
+      case "choose-dl1-item": {
+        const nameInput = $('.modal input[data-edit-key="name"]');
+        const idInput = $('.modal input[data-edit-key="id"]');
+        const nm = target.dataset.name || "";
+        const idv = target.dataset.id || "";
+        if (nameInput) nameInput.value = nm;
+        if (idInput) idInput.value = idv;
+        const sel = $("#dl1-pick-selected");
+        if (sel) {
+          sel.textContent =
+            invLang() === "en" ? `Selected: ${nm} · ID ${idv} (press Apply to save)` : `Выбран: ${nm} · ID ${idv} (нажмите «Применить» для записи)`;
+        }
+        const body = $("#dl1-picker-body");
+        if (body) body.classList.add("hidden");
+        break;
+      }
+      case "socket-add": {
+        if (readOnly()) break;
+        const vals = currentSocketValues();
+        if (vals.length >= 6) {
+          toast(invLang() === "en" ? "Maximum 6 upgrade slots" : "Максимум 6 слотов улучшений", "warn", 2000);
+          break;
+        }
+        vals.push("None");
+        setSocketValues(vals);
+        break;
+      }
+      case "socket-remove": {
+        if (readOnly()) break;
+        const idx = Number(target.dataset.index);
+        const vals = currentSocketValues();
+        if (Number.isInteger(idx) && idx >= 0 && idx < vals.length) {
+          vals.splice(idx, 1);
+          setSocketValues(vals);
+        }
+        break;
+      }
       case "close-modal":
         closeModal();
         break;
@@ -3346,6 +3599,10 @@
       S.il.q = t.value;
       const list = $("#il-items");
       if (list) list.innerHTML = ilItemsHtml();
+    } else if (t.id === "dl1-cat-q") {
+      S.dl1Pick.q = t.value;
+      const list = $("#dl1-cat-list");
+      if (list) list.innerHTML = dl1CatalogListHtml();
     } else if (t.hasAttribute && t.hasAttribute("data-edit-key")) {
       evaluateLimits();
     } else if (t.hasAttribute && t.hasAttribute("data-skill-uid")) {
@@ -3384,6 +3641,16 @@
       onIlLanguageChange(t.value);
     } else if (t.name === "il-format") {
       onIlFormatChange(t.value);
+    } else if (t.id === "dl1-cat-cat") {
+      S.dl1Pick.cat = t.value;
+      const list = $("#dl1-cat-list");
+      if (list) list.innerHTML = dl1CatalogListHtml();
+    } else if (t.hasAttribute && t.hasAttribute("data-socket-select")) {
+      const vals = currentSocketValues();
+      const hidden = $('.modal input[data-edit-key="upgradeSockets"]');
+      if (hidden) hidden.value = vals.join(",");
+      const cnt = $(".modal [data-socket-count]");
+      if (cnt) cnt.textContent = `${vals.length} / 6`;
     } else if (t.hasAttribute && t.hasAttribute("data-setting")) {
       saveSettingFromControl(t);
     } else if (t.hasAttribute && t.hasAttribute("data-skill-uid")) {
